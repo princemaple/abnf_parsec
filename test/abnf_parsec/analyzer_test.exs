@@ -62,6 +62,27 @@ defmodule AbnfParsec.AnalyzerTest do
       assert warnings =~ "unknown rule :wrod in :parse option (did you mean :word?)"
     end
 
+    test "does not warn when the module defines the :parse entry point itself" do
+      warnings =
+        capture_io(:stderr, fn ->
+          Code.compile_quoted(
+            quote do
+              defmodule OwnEntryPointTest do
+                use AbnfParsec,
+                  abnf: """
+                  word = 1*ALPHA
+                  """,
+                  parse: :mine
+
+                defparsec :mine, parsec(:word) |> eos()
+              end
+            end
+          )
+        end)
+
+      assert warnings == ""
+    end
+
     test "warns on conflicting box options" do
       warnings =
         capture_io(:stderr, fn ->

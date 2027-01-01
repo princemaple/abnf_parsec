@@ -42,6 +42,37 @@ defmodule AbnfParsec.Generator do
     helpers ++ defs
   end
 
+  # `mix nimble_parsec.compile` only writes out what goes through NimbleParsec's own
+  # macros, so hand it the plain functions as well. No-op outside of that task.
+  @doc false
+  def record_functions(code, module) do
+    Macro.prewalk(code, fn
+      {kind, _, [head, [do: body]]} = node when kind in [:def, :defp] ->
+        {name, args, guards} =
+          case head do
+            {:when, _, [{name, _, args}, guards]} -> {name, args, guards}
+            {name, _, args} -> {name, args, true}
+          end
+
+        NimbleParsec.Recorder.record(
+          module,
+          nil,
+          kind,
+          name,
+          [{name, args, guards, body}],
+          [],
+          []
+        )
+
+        node
+
+      node ->
+        node
+    end)
+
+    :ok
+  end
+
   @doc false
   def required_core_rules(rulelist) do
     required_rulenames =
@@ -133,17 +164,8 @@ defmodule AbnfParsec.Generator do
           {:ok, _, _, _, _, _} = ok ->
             ok
 
-          {:error, reason, err_rest, err_context, err_line, err_offset} = error ->
-            __abnf_record_error__(
-              reason,
-              err_rest,
-              err_context,
-              err_line,
-              err_offset,
-              unquote(rulename)
-            )
-
-            error
+          error ->
+            __abnf_record_error__(error, unquote(rulename))
         end
       end
     end
@@ -170,13 +192,19 @@ defmodule AbnfParsec.Generator do
               {:ok, acc, rest, context, line, offset} ->
                 {:ok, :lists.reverse(acc), rest, context, line, offset}
 
-              {:error, reason, _rest, err_context, _err_line, err_offset} = error ->
+              {:error, reason, err_rest, err_context, err_line, err_offset} ->
+                err_context = Map.drop(err_context, [:__abnf_path__, :__abnf_lookahead__])
+                error = {:error, reason, err_rest, err_context, err_line, err_offset}
+
                 case Process.get(:__abnf_parsec_furthest_error__) do
                   {best_offset, best_line, best_rest, best_reason, best_rules}
                   when best_offset > err_offset ->
                     if Process.get(:__abnf_parsec_callback_error__) == reason do
                       error
                     else
+                      best_reason =
+                        if is_binary(best_reason), do: best_reason, else: inspect(best_reason)
+
                       {:error, "#{best_reason} (in #{Enum.join(best_rules, " > ")})", best_rest,
                        err_context, best_line, best_offset}
                     end
@@ -200,37 +228,25 @@ defmodule AbnfParsec.Generator do
           end
         end
 
-        defp __abnf_record_error__(reason, rest, context, line, offset, rulename) do
-          unless Map.has_key?(context, :__abnf_lookahead__) do
-            case Process.get(:__abnf_parsec_furthest_error__) do
-              nil ->
-                :ok
+        # Records the failure if nothing got further, and returns the error with the
+        # path of failing rules in its context. NimbleParsec hands a nested rule's error
+        # to the parent unchanged, so the path only grows through actual nesting.
+        defp __abnf_record_error__({:error, reason, rest, context, line, offset}, rulename) do
+          best = Process.get(:__abnf_parsec_furthest_error__)
 
-              :none ->
-                Process.put(
-                  :__abnf_parsec_furthest_error__,
-                  {offset, line, rest, reason, [rulename]}
-                )
+          if best == nil or Map.has_key?(context, :__abnf_lookahead__) do
+            {:error, reason, rest, context, line, offset}
+          else
+            path = [rulename | Map.get(context, :__abnf_path__, [])]
 
-              {best_offset, _, _, best_reason, _}
-              when offset > best_offset or (offset == best_offset and reason != best_reason) ->
-                Process.put(
-                  :__abnf_parsec_furthest_error__,
-                  {offset, line, rest, reason, [rulename]}
-                )
-
-              {best_offset, best_line, best_rest, best_reason, rules}
-              when offset == best_offset and reason == best_reason ->
-                unless match?([^rulename | _], rules) do
-                  Process.put(
-                    :__abnf_parsec_furthest_error__,
-                    {best_offset, best_line, best_rest, best_reason, [rulename | rules]}
-                  )
-                end
-
-              _ ->
-                :ok
+            if best == :none or offset >= elem(best, 0) do
+              Process.put(
+                :__abnf_parsec_furthest_error__,
+                {offset, line, rest, reason, path}
+              )
             end
+
+            {:error, reason, rest, Map.put(context, :__abnf_path__, path), line, offset}
           end
         end
       end
@@ -446,9 +462,13 @@ defmodule AbnfParsec.Generator do
   end
 
   defp expand({:concatenation, elements}, mode) do
-    elements
-    |> Enum.map(&expand(&1, mode))
-    |> Enum.reduce(fn
+    separated =
+      for {prev, element} <- Enum.zip([nil | elements], elements) do
+        expanded = expand(element, mode)
+        if mergeable?(prev) and mergeable?(element), do: separate(expanded), else: expanded
+      end
+
+    Enum.reduce(separated, fn
       {:|>, _, _} = b, a ->
         Enum.reduce(
           [a | b |> Macro.unpipe() |> Enum.map(&elem(&1, 0))],
@@ -486,7 +506,8 @@ defmodule AbnfParsec.Generator do
   end
 
   defp expand({:repetition, [{:repeat, repeat}, repeated]}, mode) do
-    repeated = expand(repeated, mode)
+    expanded = expand(repeated, mode)
+    repeated = if separate_repeats?(repeat, repeated), do: separate(expanded), else: expanded
 
     case repeat do
       [] ->
@@ -560,6 +581,44 @@ defmodule AbnfParsec.Generator do
     quote do
       unquote(lookahead_comb) |> unquote(proceed)
     end
+  end
+
+  # NimbleParsec merges adjacent fixed-size combinators into a single match, which
+  # then fails as a whole at the offset of the first one. Wrapping an element in a
+  # traversal that is not a plain passthrough keeps it a separate step, so that
+  # a failure is reported where it happens.
+  defp separate(expanded) do
+    quote do
+      quoted_post_traverse(unquote(expanded), {unquote(__MODULE__), :__separate__, []})
+    end
+  end
+
+  # Invoked by NimbleParsec at compile time.
+  @doc false
+  def __separate__(rest, acc, context, _line, _offset) do
+    {:{}, [], [{:__block__, [], [rest]}, acc, context]}
+  end
+
+  defp mergeable?(element) when is_binary(element), do: true
+
+  defp mergeable?({type, _})
+       when type in [
+              :case_sensitive,
+              :case_insensitive,
+              :num_literal,
+              :num_range,
+              :num_sequence,
+              :concatenation,
+              :repetition
+            ],
+       do: true
+
+  defp mergeable?(_), do: false
+
+  # Repeated single characters are left merged.
+  defp separate_repeats?(repeat, element) do
+    (repeat[:times] || repeat[:min] || 0) > 1 and mergeable?(element) and
+      not num_char_element?(element)
   end
 
   defp char_combinator(ranges, :text) do

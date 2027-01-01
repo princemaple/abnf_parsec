@@ -138,6 +138,8 @@ defmodule AbnfParsec do
     rulelist = Parser.parse!(abnf)
     Analyzer.analyze(rulelist, opts, __CALLER__)
     code = Generator.generate(rulelist, opts)
+    Generator.record_functions(code, __CALLER__.module)
+    parse_warning = Analyzer.parse_warning(rulelist, opts)
 
     if debug? do
       code
@@ -150,6 +152,17 @@ defmodule AbnfParsec do
       import NimbleParsec
 
       unquote(code)
+
+      if unquote(parse_warning) do
+        # The entry point may still be defined by the module itself
+        Module.put_attribute(
+          __MODULE__,
+          :__abnf_parse_warning__,
+          {unquote(parse), unquote(parse_warning)}
+        )
+
+        @before_compile {AbnfParsec.Analyzer, :warn_undefined_parse}
+      end
 
       if unquote(parse) do
         def parse(text) do

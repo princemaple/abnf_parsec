@@ -30,6 +30,36 @@ defmodule AbnfParsec.Analyzer do
     check_alternatives(rules, MapSet.new(List.wrap(Map.get(opts, :skip, []))), stacktrace)
   end
 
+  @doc """
+  Returns the warning for a `:parse` option that names no rule in the grammar, if any.
+  """
+  def parse_warning(rulelist, opts) do
+    rules = for {:rule, _} = rule <- rulelist, do: rule
+    parse = Map.get(opts, :parse)
+
+    names =
+      for {:rule, [{:rulename, name} | _]} <- Generator.required_core_rules(rules) ++ rules,
+          do: Generator.normalize_rulename(name)
+
+    if is_atom(parse) and parse != nil and parse not in names do
+      hint =
+        suggestion_hint(Atom.to_string(parse), Enum.map(names, &Atom.to_string/1), &":#{&1}")
+
+      "unknown rule #{inspect(parse)} in :parse option#{hint}"
+    end
+  end
+
+  # `@before_compile` callback, as the module may define the entry point itself.
+  def warn_undefined_parse(env) do
+    {parse, message} = Module.get_attribute(env.module, :__abnf_parse_warning__)
+
+    unless Module.defines?(env.module, {parse, 1}) or Module.defines?(env.module, {parse, 2}) do
+      IO.warn(message, Macro.Env.stacktrace(env))
+    end
+
+    nil
+  end
+
   ## Option validation
 
   defp validate_options(rulelist, required_core_rules, opts, stacktrace) do
@@ -40,9 +70,6 @@ defmodule AbnfParsec.Analyzer do
 
     downcase_map =
       Map.new(defined_names, fn name -> {String.downcase(name), name} end)
-
-    normalized_names =
-      MapSet.new(defined_names, &Generator.normalize_rulename/1)
 
     for key <- Map.keys(opts), key not in @valid_opts do
       hint =
@@ -65,24 +92,8 @@ defmodule AbnfParsec.Analyzer do
       end
     end
 
-    case Map.get(opts, :parse) do
-      nil ->
-        :ok
-
-      parse when is_atom(parse) ->
-        unless MapSet.member?(normalized_names, parse) do
-          hint =
-            suggestion_hint(
-              Atom.to_string(parse),
-              Enum.map(normalized_names, &Atom.to_string/1),
-              &":#{&1}"
-            )
-
-          IO.warn("unknown rule #{inspect(parse)} in :parse option#{hint}", stacktrace)
-        end
-
-      other ->
-        IO.warn("expected :parse option to be an atom, got: #{inspect(other)}", stacktrace)
+    with parse when not is_atom(parse) <- Map.get(opts, :parse) do
+      IO.warn("expected :parse option to be an atom, got: #{inspect(parse)}", stacktrace)
     end
 
     warn_conflicting_box_options(opts, stacktrace)

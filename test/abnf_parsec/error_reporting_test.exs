@@ -57,6 +57,41 @@ defmodule AbnfParsec.ErrorReportingTest do
     end
   end
 
+  defmodule TermErrorParser do
+    use AbnfParsec,
+      parse: :entry,
+      abnf: """
+      entry = pair / "zz"
+      pair = "a" num
+      num = 1*DIGIT
+      """,
+      transform: %{"num" => {:post_traverse, {:reject, []}}}
+
+    defp reject(_rest, _args, _context, _line, _offset), do: {:error, {:too_big, 5}}
+  end
+
+  defmodule LiteralsParser do
+    use AbnfParsec,
+      abnf: """
+      words = "foo" "bar" "baz"
+      grouped = "foo" ("bar" "baz")
+      header = "Content-Length" ":" " " 1*DIGIT
+      mixed = %s"foo" %x41 %x42-43
+      repeated = 3"foo"
+      """
+  end
+
+  defmodule SiblingParser do
+    use AbnfParsec,
+      parse: :entry,
+      abnf: """
+      entry = "(" item ")" / "zz"
+      item = num-a / num-b
+      num-a = 1*DIGIT
+      num-b = 1*DIGIT "x"
+      """
+  end
+
   defmodule LengthPrefixedParser do
     use AbnfParsec,
       parse: :literal,
@@ -130,6 +165,42 @@ defmodule AbnfParsec.ErrorReportingTest do
     assert reason =~ "expected"
 
     assert Process.get(:__abnf_parsec_callback_error__) == nil
+  end
+
+  test "reports non-string callback reasons without raising" do
+    assert {:error, "{:too_big, 5} (in pair > num)", "", %{}, {1, 0}, 4} =
+             TermErrorParser.parse("a123")
+
+    assert {:error, {:too_big, 5}, "", %{}, {1, 0}, 3} = TermErrorParser.num("123")
+  end
+
+  test "reports failures in adjacent literals at their own offset" do
+    assert {:error, ~s(expected string "baz"), "XXX", _, _, 6} =
+             LiteralsParser.words("foobarXXX")
+
+    assert {:error, ~s(expected string "baz"), "XXX", _, _, 6} =
+             LiteralsParser.grouped("foobarXXX")
+
+    assert {:error, ~s(expected string " "), "5", _, _, 15} =
+             LiteralsParser.header("content-length:5")
+
+    assert {:error, _, "D", _, _, 4} = LiteralsParser.mixed("fooAD")
+    assert {:error, ~s(expected string "foo"), "X", _, _, 6} = LiteralsParser.repeated("foofooX")
+
+    assert {:ok, [words: ["foo", "bar", "baz"]], "", %{}, _, 9} =
+             LiteralsParser.words("foobarbaz")
+
+    assert {:ok, [repeated: ["foo", "foo", "foo"]], "", %{}, _, 9} =
+             LiteralsParser.repeated("foofoofoo")
+  end
+
+  test "reports only actual nesting in the rule path" do
+    assert {:error, reason, "q)", context, {1, 0}, 1} = SiblingParser.parse("(q)")
+    assert reason =~ "(in item > num-b > DIGIT)"
+    assert context == %{}
+
+    assert {:error, _, "q", context, _, 0} = SiblingParser.item("q")
+    assert context == %{}
   end
 
   test "cleans up error-tracking process state across parses" do
