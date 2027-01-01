@@ -1,5 +1,5 @@
 defmodule AbnfParsec do
-  alias AbnfParsec.{Parser, Generator}
+  alias AbnfParsec.{Analyzer, Parser, Generator}
 
   @moduledoc """
   Generates a parser from ABNF definition - text (`:abnf`) or file path (`:abnf_file`)
@@ -93,6 +93,7 @@ defmodule AbnfParsec do
 
     - `:abnf` (`binary`) - ABNF directly in string data
     - `:abnf_file` (`binary`) - ABNF file path
+    - `:mode` (`:text | :byte`) - whether numeric literals/ranges match UTF-8 codepoints (`:text`, default) or raw bytes (`:byte`)
     - `:debug` (`boolean`) - whether to output generated parser code
     - `:private` (`boolean`) - whether to keep the generated rules parsers as
       private functions.
@@ -112,6 +113,11 @@ defmodule AbnfParsec do
       - `{:pre_traverse, mfa}`
     - `:parse` (`atom`) - described in module doc, needs to be an atom that is in
       normalized form of its original string rulename
+
+  Note: alternatives (`a / b`) are compiled to ordered `NimbleParsec.choice/1`
+  (first match wins) and repetitions are greedy. Put longer or more specific
+  alternatives first. Unknown rule names in options and shadowed prefix
+  alternatives emit compile-time warnings.
   """
   defmacro __using__(opts) do
     abnf =
@@ -129,10 +135,9 @@ defmodule AbnfParsec do
       |> Enum.into(%{})
       |> Map.update(:transform, %{}, &elem(Code.eval_quoted(&1), 0))
 
-    code =
-      abnf
-      |> Parser.parse!()
-      |> Generator.generate(opts)
+    rulelist = Parser.parse!(abnf)
+    Analyzer.analyze(rulelist, opts, __CALLER__)
+    code = Generator.generate(rulelist, opts)
 
     if debug? do
       code

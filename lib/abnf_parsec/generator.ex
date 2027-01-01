@@ -16,6 +16,34 @@ defmodule AbnfParsec.Generator do
   @core_rulenames core_rulenames
 
   def generate(rulelist, opts) do
+    rules = for {:rule, _} = rule <- rulelist, do: rule
+    required_core_rules = required_core_rules(rules)
+    all_rules = required_core_rules ++ rules
+
+    defs =
+      for {:rule, [{:rulename, rulename} | definition]} <- all_rules do
+        define(rulename, definition, opts)
+      end
+
+    has_active_rules? =
+      Enum.any?(all_rules, fn {:rule, [{:rulename, rulename} | _]} ->
+        rulename not in Map.get(opts, :skip, [])
+      end)
+
+    has_lookahead_helper? = has_active_rules? and ast_calls?(defs, :__abnf_enter_lookahead__)
+
+    helpers =
+      if has_active_rules? do
+        error_tracking_helpers(has_lookahead_helper?)
+      else
+        []
+      end
+
+    helpers ++ defs
+  end
+
+  @doc false
+  def required_core_rules(rulelist) do
     required_rulenames =
       @core_rulenames --
         for(
@@ -23,18 +51,17 @@ defmodule AbnfParsec.Generator do
           do: String.upcase(rulename)
         )
 
-    required_core_rules =
-      Enum.filter(@core_rules, fn {:rule, [{:rulename, rulename} | _definition]} ->
-        rulename in required_rulenames
-      end)
-
-    for {:rule, [{:rulename, rulename} | definition]} <- required_core_rules ++ rulelist do
-      define(rulename, definition, opts)
-    end
+    Enum.filter(@core_rules, fn {:rule, [{:rulename, rulename} | _definition]} ->
+      rulename in required_rulenames
+    end)
   end
 
   defp define(rulename, definition, opts) do
     parsec_name = normalize_rulename(rulename)
+    impl_name = :"__abnf_#{parsec_name}"
+    combinator_fn = :"#{parsec_name}__0"
+    impl_fn = :"#{impl_name}__0"
+
     definition = expand(definition, opts[:mode] || :text)
 
     definition = transform(rulename, definition, get_in(opts, [:transform, rulename]))
@@ -67,15 +94,160 @@ defmodule AbnfParsec.Generator do
         []
 
       opts[:private] ->
-        quote do
-          defparsecp unquote(parsec_name), unquote(definition)
+        capture = {:&, [], [{:/, [], [{combinator_fn, [], nil}, 6]}]}
+
+        quote generated: true do
+          defcombinatorp unquote(impl_name), unquote(definition)
+
+          unquote(wrapper_def(combinator_fn, impl_fn, rulename))
+
+          defp unquote(parsec_name)(binary, opts \\ []) when is_binary(binary) do
+            __abnf_run__(binary, opts, unquote(capture))
+          end
         end
 
       true ->
+        doc = """
+        Parses the given `binary` as #{parsec_name}.
+        """
+
+        capture = {:&, [], [{:/, [], [{combinator_fn, [], nil}, 6]}]}
+
         quote do
-          defparsec unquote(parsec_name), unquote(definition)
+          defcombinatorp unquote(impl_name), unquote(definition)
+
+          unquote(wrapper_def(combinator_fn, impl_fn, rulename))
+
+          @doc unquote(doc)
+          def unquote(parsec_name)(binary, opts \\ []) when is_binary(binary) do
+            __abnf_run__(binary, opts, unquote(capture))
+          end
         end
     end
+  end
+
+  defp wrapper_def(combinator_fn, impl_fn, rulename) do
+    quote generated: true do
+      defp unquote(combinator_fn)(rest, acc, _stack, context, line, offset) do
+        case unquote(impl_fn)(rest, acc, [], context, line, offset) do
+          {:ok, _, _, _, _, _} = ok ->
+            ok
+
+          {:error, reason, err_rest, err_context, err_line, err_offset} = error ->
+            __abnf_record_error__(
+              reason,
+              err_rest,
+              err_context,
+              err_line,
+              err_offset,
+              unquote(rulename)
+            )
+
+            error
+        end
+      end
+    end
+  end
+
+  defp error_tracking_helpers(include_lookahead?) do
+    base =
+      quote generated: true do
+        defp __abnf_run__(binary, opts, parsec_fun) do
+          context = Map.new(Keyword.get(opts, :context, []))
+          byte_offset = Keyword.get(opts, :byte_offset, 0)
+
+          line =
+            case Keyword.get(opts, :line, 1) do
+              {_, _} = line -> line
+              line -> {line, byte_offset}
+            end
+
+          prev = Process.put(:__abnf_parsec_furthest_error__, :none)
+
+          try do
+            case parsec_fun.(binary, [], [], context, line, byte_offset) do
+              {:ok, acc, rest, context, line, offset} ->
+                {:ok, :lists.reverse(acc), rest, context, line, offset}
+
+              {:error, _reason, _rest, err_context, _err_line, err_offset} = error ->
+                case Process.get(:__abnf_parsec_furthest_error__) do
+                  {best_offset, best_line, best_rest, best_reason, best_rules}
+                  when best_offset > err_offset ->
+                    {:error, "#{best_reason} (in #{Enum.join(best_rules, " > ")})", best_rest,
+                     err_context, best_line, best_offset}
+
+                  _ ->
+                    error
+                end
+            end
+          after
+            if prev == nil do
+              Process.delete(:__abnf_parsec_furthest_error__)
+            else
+              Process.put(:__abnf_parsec_furthest_error__, prev)
+            end
+          end
+        end
+
+        defp __abnf_record_error__(reason, rest, context, line, offset, rulename) do
+          unless Map.has_key?(context, :__abnf_lookahead__) do
+            case Process.get(:__abnf_parsec_furthest_error__) do
+              nil ->
+                :ok
+
+              :none ->
+                Process.put(
+                  :__abnf_parsec_furthest_error__,
+                  {offset, line, rest, reason, [rulename]}
+                )
+
+              {best_offset, _, _, best_reason, _}
+              when offset > best_offset or (offset == best_offset and reason != best_reason) ->
+                Process.put(
+                  :__abnf_parsec_furthest_error__,
+                  {offset, line, rest, reason, [rulename]}
+                )
+
+              {best_offset, best_line, best_rest, best_reason, rules}
+              when offset == best_offset and reason == best_reason ->
+                unless match?([^rulename | _], rules) do
+                  Process.put(
+                    :__abnf_parsec_furthest_error__,
+                    {best_offset, best_line, best_rest, best_reason, [rulename | rules]}
+                  )
+                end
+
+              _ ->
+                :ok
+            end
+          end
+        end
+      end
+
+    lookahead =
+      if include_lookahead? do
+        [
+          quote generated: true do
+            defp __abnf_enter_lookahead__(rest, args, context, _line, _offset) do
+              {rest, args, Map.put(context, :__abnf_lookahead__, true)}
+            end
+          end
+        ]
+      else
+        []
+      end
+
+    [base | lookahead]
+  end
+
+  defp ast_calls?(ast, fun_name) do
+    {_, found?} =
+      Macro.prewalk(ast, false, fn
+        ^fun_name, _ -> {fun_name, true}
+        node, acc -> {node, acc}
+      end)
+
+    found?
   end
 
   defp transform(rulename, definition, transformations) do
@@ -113,7 +285,8 @@ defmodule AbnfParsec.Generator do
     end
   end
 
-  defp normalize_rulename(rulename) do
+  @doc false
+  def normalize_rulename(rulename) do
     rulename
     |> String.downcase()
     |> String.replace("-", "_")
@@ -150,29 +323,41 @@ defmodule AbnfParsec.Generator do
     end
   end
 
-  defp expand(<<char::utf8>> = string, mode) when char not in ?a..?z and char not in ?A..?Z do
-    expand({:case_sensitive, string}, mode)
-  end
-
   defp expand(string, mode) when is_binary(string) do
     expand({:case_insensitive, string}, mode)
   end
 
-  defp expand({:case_insensitive, string}, mode) when is_binary(string) do
+  defp expand({:case_insensitive, string}, _mode) when is_binary(string) do
     lower = String.downcase(string)
     upper = String.upcase(string)
 
-    insensitive =
-      Enum.zip(String.to_charlist(lower), String.to_charlist(upper))
-      |> Enum.map(fn
-        {c, c} -> {:case_sensitive, <<c>>}
-        {l, u} -> {:alternation, [{:case_sensitive, <<l>>}, {:case_sensitive, <<u>>}]}
-      end)
+    if lower == upper do
+      quote do
+        string(unquote(string))
+      end
+    else
+      chars =
+        Enum.zip(String.to_charlist(lower), String.to_charlist(upper))
+        |> Enum.map(fn
+          {c, c} when c <= 127 ->
+            quote(do: ascii_char([unquote(c)]))
 
-    concat = expand({:concatenation, insensitive}, mode)
+          {l, u} when l <= 127 and u <= 127 ->
+            quote(do: ascii_char([unquote(l), unquote(u)]))
 
-    quote do
-      reduce(unquote(concat), {Enum, :join, []})
+          {c, c} ->
+            quote(do: utf8_char([unquote(c)]))
+
+          {l, u} ->
+            quote(do: utf8_char([unquote(l), unquote(u)]))
+        end)
+
+      piped = Enum.reduce(chars, fn b, a -> pipe(a, b) end)
+      label_text = "string #{inspect(string)}"
+
+      quote do
+        label(reduce(unquote(piped), {List, :to_string, []}), unquote(label_text))
+      end
     end
   end
 
@@ -184,35 +369,13 @@ defmodule AbnfParsec.Generator do
 
   defp expand({:num_literal, [{:base, base}, num]}, mode) do
     num = base_num(num, base)
-
-    case mode do
-      :text ->
-        quote do
-          utf8_char([unquote(num)])
-        end
-
-      :byte ->
-        quote do
-          ascii_char([unquote(num)])
-        end
-    end
+    char_combinator([num], mode)
   end
 
   defp expand({:num_range, [{:base, base}, a, b]}, mode) do
     a = base_num(a, base)
     b = base_num(b, base)
-
-    case mode do
-      :text ->
-        quote do
-          utf8_char([unquote(a)..unquote(b)])
-        end
-
-      :byte ->
-        quote do
-          ascii_char([unquote(a)..unquote(b)])
-        end
-    end
+    char_combinator([quote(do: unquote(a)..unquote(b))], mode)
   end
 
   defp expand({:num_sequence, [{:base, base} | nums]}, mode) do
@@ -249,10 +412,27 @@ defmodule AbnfParsec.Generator do
   end
 
   defp expand({:alternation, elements}, mode) do
-    alternations = Enum.map(elements, &expand(&1, mode))
+    alternations =
+      elements
+      |> Enum.chunk_by(&num_char_element?/1)
+      |> Enum.flat_map(fn
+        [first | _] = chunk ->
+          if num_char_element?(first) do
+            ranges = Enum.map(chunk, &num_char_range/1)
+            [char_combinator(ranges, mode)]
+          else
+            Enum.map(chunk, &expand(&1, mode))
+          end
+      end)
 
-    quote do
-      choice(unquote(alternations))
+    case alternations do
+      [single] ->
+        single
+
+      many ->
+        quote do
+          choice(unquote(many))
+        end
     end
   end
 
@@ -308,8 +488,61 @@ defmodule AbnfParsec.Generator do
           end
       end
 
+    lookahead_comb =
+      if ast_calls?(lookahead, :parsec) do
+        label_text = Enum.map_join(exceptions, " or ", &exception_label(&1, mode))
+
+        quote do
+          label(
+            lookahead_not(
+              empty()
+              |> post_traverse({:__abnf_enter_lookahead__, []})
+              |> unquote(lookahead)
+            ),
+            unquote(label_text)
+          )
+        end
+      else
+        quote do
+          lookahead_not(unquote(lookahead))
+        end
+      end
+
     quote do
-      lookahead_not(unquote(lookahead)) |> unquote(proceed)
+      unquote(lookahead_comb) |> unquote(proceed)
     end
+  end
+
+  defp char_combinator(ranges, :text) do
+    quote do
+      utf8_char(unquote(ranges))
+    end
+  end
+
+  defp char_combinator(ranges, :byte) do
+    quote do
+      ascii_char(unquote(ranges))
+    end
+  end
+
+  defp num_char_element?({:num_literal, _}), do: true
+  defp num_char_element?({:num_range, _}), do: true
+  defp num_char_element?(_), do: false
+
+  defp num_char_range({:num_literal, [{:base, base}, num]}), do: base_num(num, base)
+
+  defp num_char_range({:num_range, [{:base, base}, a, b]}) do
+    a = base_num(a, base)
+    b = base_num(b, base)
+    quote(do: unquote(a)..unquote(b))
+  end
+
+  defp exception_label({:rulename, name}, _mode), do: Atom.to_string(normalize_rulename(name))
+  defp exception_label(str, _mode) when is_binary(str), do: "string #{inspect(str)}"
+
+  defp exception_label({:num_literal, [{:base, base}, num]}, mode) do
+    cp = base_num(num, base)
+    prefix = if mode == :byte, do: "ASCII character", else: "utf8 codepoint"
+    "#{prefix} equal to #{inspect(<<cp::utf8>>)}"
   end
 end

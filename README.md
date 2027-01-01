@@ -172,6 +172,66 @@ iex> JsonParser.parse! """
 
 For more details of options for customization, see [abnf_parsec.ex](https://github.com/princemaple/abnf_parsec/blob/main/lib/abnf_parsec.ex)
 
+## Caveats (Differences from RFC 5234)
+
+Because `AbnfParsec` compiles rules to [`NimbleParsec`](https://hexdocs.pm/nimble_parsec) combinators, it follows **PEG (ordered, greedy)** semantics rather than unordered CFG semantics:
+
+- **Ordered alternatives (`a / b`):** Alternatives compile to `NimbleParsec.choice/1`, which takes the **first** alternative that matches and does not backtrack if a later element in an enclosing rule fails. Grammars copied from RFCs often need longer or more specific alternatives moved first:
+
+  ```abnf
+  ; Fails on "T a b!" because `basic` matches "T a" first:
+  item  = basic / text
+  ; Works when the more specific alternative comes first:
+  item  = text / basic
+  ```
+
+  `AbnfParsec` emits compile-time warnings for common shadowing patterns (such as `"a" / "ab"`, `"HEADER" / "HEADER.FIELDS"`, or `seq-number / seq-range`), though more general overlaps across rules still require manual ordering.
+
+- **Greedy repetition (`*`, `1*`, `m*n`):** Repetitions consume as much as possible and do not give back characters to satisfy a following element. For example, `*ALPHA "z"` will never match `"abz"` because `*ALPHA` consumes the `"z"`.
+
+- **Case-sensitive option names:** While ABNF rule names themselves are case-insensitive, rule names passed in `:ignore`, `:untag`, `:unwrap`, `:unbox`, `:skip`, and `:transform` match the exact spelling in the grammar. Misspelled or differently cased names emit a compile-time warning.
+
+- **Large grammars:** Pass `private: true` together with `parse: :entry_rule` so the Erlang compiler can eliminate unreachable rules and reduce both compile time and BEAM size.
+
+## Length-prefixed data (e.g. IMAP literals)
+
+ABNF cannot express context-sensitive lengths such as IMAP's `{5}\r\nhello`. Rather than consuming bytes one at a time in a custom combinator, you can `:skip` the rule and slice the binary in O(1) inside a `post_traverse` callback:
+
+```elixir
+defmodule LiteralParser do
+  use AbnfParsec,
+    parse: :literal,
+    abnf: """
+    literal = "{" number "}" CRLF *OCTET
+    number = 1*DIGIT
+    """,
+    skip: ["literal"],
+    unbox: ["number"],
+    transform: %{
+      "number" => [{:reduce, {List, :to_string, []}}, {:map, {String, :to_integer, []}}]
+    }
+
+  defparsec :literal,
+            ignore(string("{"))
+            |> parsec(:number)
+            |> ignore(string("}\r\n"))
+            |> post_traverse({:take_bytes, []})
+            |> tag(:literal)
+
+  defp take_bytes(rest, [len], context, _line, _offset) do
+    case rest do
+      <<data::binary-size(len), remaining::binary>> ->
+        {remaining, [data], context}
+
+      _ ->
+        {:error, "expected #{len} bytes, got #{byte_size(rest)}"}
+    end
+  end
+end
+```
+
+> Note: `NimbleParsec` does not advance its tracked `line` and `byte_offset` for bytes sliced off `rest` inside `post_traverse`.
+
 ## What does it do, really?
 
 For example, ABNF of ABNF 😉 is parsed

@@ -143,15 +143,14 @@ defmodule AbnfParsecTest do
     assert {:ok, [alpha_except_a: ["B", "C"]], "", %{}, {1, 0}, 2} =
              T.alpha_except_a("BC")
 
-    assert {:error, "did not expect string \"a\" or string \"A\"", "ABC", %{}, {1, 0}, 0} =
+    assert {:error, "did not expect string \"A\"", "ABC", %{}, {1, 0}, 0} =
              T.alpha_except_a("ABC")
 
     assert {:ok, [alpha_except_a_b_c: ["D", "E", "F", "X", "Y", "Z"]], "", %{}, {1, 0}, 6} =
              T.alpha_except_a_b_c("DEFXYZ")
 
-    assert {:error,
-            "did not expect string \"a\" or string \"A\" or utf8 codepoint equal to \"B\" or my_c",
-            "A", %{}, {1, 0}, 0} = T.alpha_except_a_b_c("A")
+    assert {:error, "did not expect string \"A\" or utf8 codepoint equal to \"B\" or my_c", "A",
+            %{}, {1, 0}, 0} = T.alpha_except_a_b_c("A")
 
     assert {:error, _, "B", %{}, {1, 0}, 0} = T.alpha_except_a_b_c("B")
     assert {:error, _, "C", %{}, {1, 0}, 0} = T.alpha_except_a_b_c("C")
@@ -229,7 +228,8 @@ defmodule AbnfParsecTest do
                 [string: ["d"], value: [nil]],
                 [string: ["e"], value: [string: ["e\\te"]]]
               ]
-            ], "", %{}, {2, 55}, 55} =
+            ], "", %{}, {2, 55},
+            55} =
              J.object("""
              {"a": {"b": 1.2, "c": [true]}, "d": null, "e": "e\\te"}
              """)
@@ -259,21 +259,26 @@ defmodule AbnfParsecTest do
                  skip: ["a"],
                  debug: true
              end
-           end) =~ "defparsec(:a,"
+           end) =~ "defcombinatorp(:__abnf_a,"
   end
 
   test "debugging" do
-    assert capture_io(fn ->
-             defmodule D do
-               use AbnfParsec,
-                 abnf: """
-                 a = "a"
-                   ; just a
-                 """,
-                 debug: true
-             end
-           end) =~
-             "defparsec(:a, tag(reduce(choice([string(\"a\"), string(\"A\")]), {Enum, :join, []}), :a))"
+    output =
+      capture_io(fn ->
+        defmodule D do
+          use AbnfParsec,
+            abnf: """
+            a = "a"
+              ; just a
+            """,
+            debug: true
+        end
+      end)
+
+    assert output =~ ":__abnf_a"
+
+    assert output =~
+             ~s|tag(label(reduce(ascii_char(~c"aA"), {List, :to_string, []}), "string \\"a\\""), :a)|
   end
 
   test "customization" do
