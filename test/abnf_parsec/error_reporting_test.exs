@@ -26,6 +26,37 @@ defmodule AbnfParsec.ErrorReportingTest do
       """
   end
 
+  defmodule NestedLookaheadParser do
+    use AbnfParsec,
+      parse: :entry,
+      abnf: """
+      entry = atom "!"
+      atom = <any CHAR except specials>
+      specials = "ab" tail
+      tail = "c"
+      """
+  end
+
+  defmodule CallbackErrorParser do
+    use AbnfParsec,
+      parse: :entry,
+      abnf: """
+      entry = post / pre-entry
+      pre-entry = "<" pre ">"
+      post = 1*DIGIT ["." 1*DIGIT]
+      pre = 1*DIGIT ["." 1*DIGIT]
+      """,
+      transform: %{
+        "post" => {:post_traverse, {:check, [10]}},
+        "pre" =>
+          {:pre_traverse, {AbnfParsec.ErrorReportingTest.CallbackErrorParser, :check, [10]}}
+      }
+
+    def check(rest, args, context, _line, _offset, max) do
+      if length(args) > max, do: {:error, "number too large"}, else: {rest, args, context}
+    end
+  end
+
   defmodule LengthPrefixedParser do
     use AbnfParsec,
       parse: :literal,
@@ -79,6 +110,26 @@ defmodule AbnfParsec.ErrorReportingTest do
     assert {:error, reason, <<0, "!">>, %{}, {1, 0}, 7} = LookaheadParser.parse("A hello\0!")
     assert reason =~ "in atom-char > CHAR"
     refute reason =~ "specials"
+  end
+
+  test "does not report failures from rules nested inside a negative lookahead" do
+    assert {:error, "expected string \"!\"", "bX", %{}, {1, 0}, 1} =
+             NestedLookaheadParser.parse("abX")
+  end
+
+  test "keeps errors returned by transform callbacks over further parse failures" do
+    digits = String.duplicate("1", 11)
+
+    for {fun, input} <- [post: digits <> ".x", pre: digits <> ".x"] do
+      assert {:error, "number too large", ".x", %{}, {1, 0}, 11} =
+               apply(CallbackErrorParser, fun, [input])
+    end
+
+    # Callbacks that succeed do not affect furthest-error reporting.
+    assert {:error, reason, "x", %{}, {1, 0}, 3} = CallbackErrorParser.pre_entry("<1.x")
+    assert reason =~ "expected"
+
+    assert Process.get(:__abnf_parsec_callback_error__) == nil
   end
 
   test "cleans up error-tracking process state across parses" do

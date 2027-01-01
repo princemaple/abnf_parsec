@@ -163,18 +163,23 @@ defmodule AbnfParsec.Generator do
             end
 
           prev = Process.put(:__abnf_parsec_furthest_error__, :none)
+          prev_callback = Process.delete(:__abnf_parsec_callback_error__)
 
           try do
             case parsec_fun.(binary, [], [], context, line, byte_offset) do
               {:ok, acc, rest, context, line, offset} ->
                 {:ok, :lists.reverse(acc), rest, context, line, offset}
 
-              {:error, _reason, _rest, err_context, _err_line, err_offset} = error ->
+              {:error, reason, _rest, err_context, _err_line, err_offset} = error ->
                 case Process.get(:__abnf_parsec_furthest_error__) do
                   {best_offset, best_line, best_rest, best_reason, best_rules}
                   when best_offset > err_offset ->
-                    {:error, "#{best_reason} (in #{Enum.join(best_rules, " > ")})", best_rest,
-                     err_context, best_line, best_offset}
+                    if Process.get(:__abnf_parsec_callback_error__) == reason do
+                      error
+                    else
+                      {:error, "#{best_reason} (in #{Enum.join(best_rules, " > ")})", best_rest,
+                       err_context, best_line, best_offset}
+                    end
 
                   _ ->
                     error
@@ -185,6 +190,12 @@ defmodule AbnfParsec.Generator do
               Process.delete(:__abnf_parsec_furthest_error__)
             else
               Process.put(:__abnf_parsec_furthest_error__, prev)
+            end
+
+            if prev_callback == nil do
+              Process.delete(:__abnf_parsec_callback_error__)
+            else
+              Process.put(:__abnf_parsec_callback_error__, prev_callback)
             end
           end
         end
@@ -244,6 +255,8 @@ defmodule AbnfParsec.Generator do
     {_, found?} =
       Macro.prewalk(ast, false, fn
         ^fun_name, _ -> {fun_name, true}
+        # prewalk does not visit the atom head of a call on its own
+        {^fun_name, _, args} = node, _ when is_list(args) -> {node, true}
         node, acc -> {node, acc}
       end)
 
@@ -275,13 +288,49 @@ defmodule AbnfParsec.Generator do
         Macro.pipe(definition, quote(do: replace(unquote(Macro.escape(val)))), 0)
 
       {:pre_traverse, mfa} ->
-        Macro.pipe(definition, quote(do: pre_traverse(unquote(Macro.escape(mfa)))), 0)
+        Macro.pipe(definition, traverse_call(:quoted_pre_traverse, mfa), 0)
 
       {:post_traverse, mfa} ->
-        Macro.pipe(definition, quote(do: post_traverse(unquote(Macro.escape(mfa)))), 0)
+        Macro.pipe(definition, traverse_call(:quoted_post_traverse, mfa), 0)
 
       nil ->
         definition
+    end
+  end
+
+  defp traverse_call(fun, mfa) do
+    quote do
+      unquote(fun)({unquote(__MODULE__), :__traverse__, [unquote(Macro.escape(mfa))]})
+    end
+  end
+
+  # Invoked by NimbleParsec at compile time. Remembers the reason returned by a
+  # user callback, so that `__abnf_run__` does not replace it with a furthest error.
+  @doc false
+  def __traverse__(rest, acc, context, line, offset, mfa) do
+    args = [rest, acc, context, line, offset]
+
+    call =
+      case mfa do
+        {mod, fun, extra} ->
+          quote(do: unquote(mod).unquote(fun)(unquote_splicing(args ++ Macro.escape(extra))))
+
+        {fun, extra} ->
+          quote(do: unquote(fun)(unquote_splicing(args ++ Macro.escape(extra))))
+      end
+
+    quote generated: true do
+      case unquote(call) do
+        {:error, reason} = error ->
+          if Process.get(:__abnf_parsec_furthest_error__) != nil do
+            Process.put(:__abnf_parsec_callback_error__, reason)
+          end
+
+          error
+
+        result ->
+          result
+      end
     end
   end
 
