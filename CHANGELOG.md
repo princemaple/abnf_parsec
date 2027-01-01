@@ -1,3 +1,30 @@
+## Unreleased
+
+### ⚠️ Compatibility
+
+- Require Elixir 1.17 or later
+- Error messages and positions have changed, check any code that matches on them
+  - errors report the furthest position reached, followed by the rules that failed,
+    e.g. `expected string "NIL" (in body-fld-md5 > nstring > nil)`
+  - case insensitive literals read `expected string "BYE"` instead of
+    `expected string "b" or string "B"...`
+- New compile-time warnings can fail builds that use `--warnings-as-errors`
+
+### 🚀 Features
+
+- Warn about unknown option keys, unknown rule names in options and conflicting box options
+- Warn about alternatives that are shadowed by an earlier one, e.g. `"a" / "ab"`
+- Report the furthest failure instead of the last alternative tried (#112)
+- Generate smaller parsers that compile faster
+
+### 🐛 Bug Fixes
+
+- Support empty string literals (`""`)
+
+### 📚 Documentation
+
+- Document ordered choice, greedy repetition, `:mode`, large grammars and length-prefixed data
+
 ## v2.1.0 - 2025-11-03
 
 ### 🚀 Features
