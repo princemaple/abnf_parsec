@@ -112,6 +112,8 @@ defmodule AbnfParsec.ErrorReportingTest do
               |> post_traverse({:take_bytes, []})
               |> tag(:literal)
 
+    # TODO: match on `<<data::binary-size(^len), remaining::binary>>` once the minimum
+    # Elixir version is 1.20, here and in the README recipe
     defp take_bytes(rest, [len], context, _line, _offset) do
       if byte_size(rest) >= len do
         data = binary_part(rest, 0, len)
