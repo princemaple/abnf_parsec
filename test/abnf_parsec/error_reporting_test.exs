@@ -113,12 +113,12 @@ defmodule AbnfParsec.ErrorReportingTest do
               |> tag(:literal)
 
     defp take_bytes(rest, [len], context, _line, _offset) do
-      case rest do
-        <<data::binary-size(len), remaining::binary>> ->
-          {remaining, [data], context}
-
-        _ ->
-          {:error, "expected #{len} bytes, got #{byte_size(rest)}"}
+      if byte_size(rest) >= len do
+        data = binary_part(rest, 0, len)
+        remaining = binary_part(rest, len, byte_size(rest) - len)
+        {remaining, [data], context}
+      else
+        {:error, "expected #{len} bytes, got #{byte_size(rest)}"}
       end
     end
   end
