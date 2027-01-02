@@ -216,6 +216,20 @@ RFC 5234 limits comments to printable ASCII. To allow other characters, list the
 config :abnf_parsec, :extra_utf8_range, [0x00A0..0x024F, 0x2190..0x21FF]
 ```
 
+## Performance
+
+- **Large inputs:** For inputs of hundreds of kilobytes, most of the time is spent on garbage collection while the result grows. Starting with a larger heap avoids much of it. In our JSON benchmark (388 KB) this halved the time:
+
+  ```elixir
+  Task.async(fn ->
+    Process.flag(:min_heap_size, 1_000_000) # in words, so 8 MB
+    MyParser.parse!(input)
+  end)
+  |> Task.await()
+  ```
+
+- **Failures:** When the input does not match, it is parsed a second time to find the error to report, so a failure can take twice as long as a success. Callbacks in `:transform` run again too, and should not have side effects.
+
 ## Length-prefixed data (e.g. IMAP literals)
 
 ABNF cannot express context-sensitive lengths such as IMAP's `{5}\r\nhello`. Rather than consuming bytes one at a time in a custom combinator, you can `:skip` the rule and slice the binary in O(1) inside a `post_traverse` callback:

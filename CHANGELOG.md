@@ -6,10 +6,13 @@
 - Warn about left-recursive rules and endless repetitions, e.g. `*["x"]`
 - Report the line and column of syntax errors in the ABNF
 - Explain undefined rules, duplicate rules, invalid codepoints, ranges and repeats, and
-  an invalid `:mode`, instead of failing with an unrelated error
+  an invalid `:mode`, instead of failing with an unrelated error. Reversed ranges, such as
+  `%x5A-41`, used to compile and now raise
 - Include the position in the errors of `parse!/1`, and for leftover input also the reason.
   Check any code that matches on these messages
 - Allow aliases, sigils and function calls in the options
+- Parse valid input about a third faster, by tracking errors only when there is one to report.
+  Invalid input is parsed twice instead, including any callbacks in `:transform`
 
 ### 🐛 Bug Fixes
 
