@@ -52,6 +52,35 @@ defmodule AbnfParsec.InvalidInputTest do
     assert Process.get(:__abnf_parsec_leftover_reason__) == nil
   end
 
+  defmodule Accents do
+    use AbnfParsec, abnf: ~s|a = "x" CRLF *%xE9 "y" ["z"]|, parse: :a
+  end
+
+  test "parse! counts columns in characters" do
+    assert_raise AbnfParsec.UnexpectedTokenError, ~r/ at line 2, column 4$/, fn ->
+      Accents.parse!("x\r\nééé!")
+    end
+
+    assert_raise AbnfParsec.LeftoverTokenError, ~r/ at line 2, column 5$/, fn ->
+      Accents.parse!("x\r\néééy!")
+    end
+  end
+
+  defmodule Rejecting do
+    use AbnfParsec,
+      abnf: ~s|a = "x" [b]\nb = "y"|,
+      parse: :a,
+      transform: %{"b" => {:post_traverse, {:reject, []}}}
+
+    defp reject(_rest, _acc, _context, _line, _offset), do: {:error, :too_big}
+  end
+
+  test "parse! explains leftovers rejected by a callback" do
+    assert_raise AbnfParsec.LeftoverTokenError, ~r/\n:too_big \(in b\) at line 1/, fn ->
+      Rejecting.parse!("xy")
+    end
+  end
+
   test "options are evaluated" do
     assert {:ok, [-12], "", _, _, _} = EvaluatedOptions.number("12")
   end

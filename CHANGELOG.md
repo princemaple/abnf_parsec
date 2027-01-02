@@ -21,6 +21,9 @@
 ### 🐛 Bug Fixes
 
 - Support uppercase prefixes (`%X41`, `%S"x"`), `5*5"x"`, `*0"x"` and empty prose (`<>`)
+- Keep bytes above 127 as they are in core rules such as `OCTET` with `mode: :byte`, instead
+  of encoding them as UTF-8
+- Do not convert the results of transformed rules to strings in core rules that refer to them
 - Recompile when the file given in `:abnf_file` changes
 - Raise the proper exceptions from `parse!/1` in releases when using `runtime: false`
 
