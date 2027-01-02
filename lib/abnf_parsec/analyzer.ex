@@ -27,7 +27,10 @@ defmodule AbnfParsec.Analyzer do
     stacktrace = Macro.Env.stacktrace(env)
 
     validate_options(rules, required_core_rules, opts, stacktrace)
-    check_alternatives(rules, MapSet.new(List.wrap(Map.get(opts, :skip, []))), stacktrace)
+
+    skipped = MapSet.new(List.wrap(Map.get(opts, :skip, [])))
+    check_alternatives(rules, skipped, stacktrace)
+    check_infinite_loops(required_core_rules ++ rules, skipped, stacktrace)
   end
 
   @doc """
@@ -145,6 +148,119 @@ defmodule AbnfParsec.Analyzer do
 
       _ ->
         ""
+    end
+  end
+
+  ## Infinite loop analysis
+
+  defp check_infinite_loops(rulelist, skipped, stacktrace) do
+    rules =
+      for {:rule, [{:rulename, name} | definition]} <- rulelist,
+          not MapSet.member?(skipped, name) do
+        {Generator.normalize_rulename(name), name, extract_body(definition)}
+      end
+
+    empty_rules = empty_rules(rules, MapSet.new())
+
+    for {_, name, body} <- rules, repetition <- endless_repetitions(body, empty_rules) do
+      IO.warn(
+        "in rule #{inspect(name)}, #{describe_node(repetition)} repeats something that can " <>
+          "match nothing, which makes the parser loop forever",
+        stacktrace
+      )
+    end
+
+    names = Map.new(rules, fn {norm, name, _} -> {norm, name} end)
+    edges = Map.new(rules, fn {norm, _, body} -> {norm, first_rules(body, empty_rules)} end)
+
+    Enum.reduce(rules, MapSet.new(), fn {norm, name, _}, reported ->
+      cycle = if norm not in reported, do: find_cycle([[norm]], norm, edges, MapSet.new())
+
+      if cycle do
+        IO.warn(
+          "rule #{inspect(name)} is left-recursive " <>
+            "(#{Enum.map_join(cycle, " -> ", &Map.fetch!(names, &1))}), " <>
+            "which makes the parser loop forever; use repetition instead",
+          stacktrace
+        )
+
+        MapSet.union(reported, MapSet.new(cycle))
+      else
+        reported
+      end
+    end)
+
+    :ok
+  end
+
+  # Names of the rules that can succeed without consuming any input
+  defp empty_rules(rules, known) do
+    found = for {norm, _, body} <- rules, empty?(body, known), into: MapSet.new(), do: norm
+    if MapSet.equal?(found, known), do: known, else: empty_rules(rules, found)
+  end
+
+  defp empty?(node, empty_rules) do
+    case node do
+      "" -> true
+      {:case_insensitive, str} -> str == ""
+      {:case_sensitive, str} -> str == ""
+      {:prose_val, _} -> true
+      {:option, _} -> true
+      {:rulename, name} -> Generator.normalize_rulename(name) in empty_rules
+      {:concatenation, elements} -> Enum.all?(elements, &empty?(&1, empty_rules))
+      {:alternation, elements} -> Enum.any?(elements, &empty?(&1, empty_rules))
+      {:exception, [range | _]} -> empty?(range, empty_rules)
+      {:repetition, [{:repeat, rep}, elem]} -> repeat_min(rep) == 0 or empty?(elem, empty_rules)
+      _ -> false
+    end
+  end
+
+  defp endless_repetitions({:repetition, [{:repeat, repeat}, element]} = node, empty_rules) do
+    unbounded? = not (Keyword.has_key?(repeat, :times) or Keyword.has_key?(repeat, :max))
+    nested = endless_repetitions(element, empty_rules)
+    if unbounded? and empty?(element, empty_rules), do: [node | nested], else: nested
+  end
+
+  defp endless_repetitions({type, elements}, empty_rules)
+       when type in [:concatenation, :alternation, :option] do
+    Enum.flat_map(elements, &endless_repetitions(&1, empty_rules))
+  end
+
+  defp endless_repetitions(_, _), do: []
+
+  # Names of the rules that can be tried before any input is consumed
+  defp first_rules(node, empty_rules) do
+    case node do
+      {:rulename, name} ->
+        [Generator.normalize_rulename(name)]
+
+      {:concatenation, elements} ->
+        {skippable, rest} = Enum.split_while(elements, &empty?(&1, empty_rules))
+        Enum.flat_map(skippable ++ Enum.take(rest, 1), &first_rules(&1, empty_rules))
+
+      {:repetition, [_repeat, element]} ->
+        first_rules(element, empty_rules)
+
+      {type, elements} when type in [:alternation, :option, :exception] ->
+        Enum.flat_map(elements, &first_rules(&1, empty_rules))
+
+      _ ->
+        []
+    end
+  end
+
+  # Breadth-first, so that the shortest cycle is reported
+  defp find_cycle([], _target, _edges, _visited), do: nil
+
+  defp find_cycle([[current | _] = path | queue], target, edges, visited) do
+    next = Map.get(edges, current, [])
+
+    if target in next do
+      Enum.reverse([target | path])
+    else
+      new = next |> Enum.uniq() |> Enum.reject(&(&1 in visited))
+      paths = Enum.map(new, &[&1 | path])
+      find_cycle(queue ++ paths, target, edges, MapSet.union(visited, MapSet.new(new)))
     end
   end
 
