@@ -1,6 +1,36 @@
 defmodule AbnfParsec.ErrorReportingTest do
   use ExUnit.Case, async: true
 
+  defmodule CountedRuns do
+    use AbnfParsec,
+      abnf: """
+      a = b *("," b)
+      b = "x" / "y"
+      """,
+      parse: :a,
+      transform: %{"a" => {:pre_traverse, {:notify, []}}}
+
+    defp notify(rest, acc, context, _line, _offset) do
+      send(self(), :run)
+      {rest, acc, context}
+    end
+  end
+
+  test "input is only parsed again when there is an error to explain" do
+    assert {:ok, _, "", _, _, _} = CountedRuns.a("x,y")
+    assert {:ok, _, ",q", _, _, _} = CountedRuns.a("x,q")
+    assert_received :run
+    assert_received :run
+    refute_received :run
+
+    assert_raise AbnfParsec.LeftoverTokenError, ~r/or string "y" \(in b\)/, fn ->
+      CountedRuns.parse!("x,q")
+    end
+
+    assert_received :run
+    assert_received :run
+  end
+
   defmodule BacktrackParser do
     use AbnfParsec,
       parse: :response,

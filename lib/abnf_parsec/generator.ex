@@ -271,42 +271,22 @@ defmodule AbnfParsec.Generator do
               line -> {line, byte_offset}
             end
 
-          prev = Process.put(:__abnf_parsec_furthest_error__, :none)
+          prev = Process.delete(:__abnf_parsec_furthest_error__)
           prev_callback = Process.delete(:__abnf_parsec_callback_error__)
+          explain_leftover? = Process.get(:__abnf_parsec_leftover_reason__) != nil
 
           try do
             case parsec_fun.(binary, [], [], context, line, byte_offset) do
-              {:ok, acc, rest, context, line, offset} ->
-                # Picked up by `parse!/1` to explain why the rest was not parsed
-                if Process.get(:__abnf_parsec_leftover_reason__) != nil do
-                  Process.put(
-                    :__abnf_parsec_leftover_reason__,
-                    Process.get(:__abnf_parsec_furthest_error__)
-                  )
-                end
-
+              {:ok, acc, rest, context, line, offset}
+              when rest == "" or not explain_leftover? ->
                 {:ok, :lists.reverse(acc), rest, context, line, offset}
 
-              {:error, reason, err_rest, err_context, err_line, err_offset} ->
-                err_context = Map.drop(err_context, [:__abnf_path__, :__abnf_lookahead__])
-                error = {:error, reason, err_rest, err_context, err_line, err_offset}
-
-                case Process.get(:__abnf_parsec_furthest_error__) do
-                  {best_offset, best_line, best_rest, best_reason, best_rules}
-                  when best_offset > err_offset ->
-                    if Process.get(:__abnf_parsec_callback_error__) == reason do
-                      error
-                    else
-                      best_reason =
-                        if is_binary(best_reason), do: best_reason, else: inspect(best_reason)
-
-                      {:error, "#{best_reason} (in #{Enum.join(best_rules, " > ")})", best_rest,
-                       err_context, best_line, best_offset}
-                    end
-
-                  _ ->
-                    error
-                end
+              # Alternatives fail all the time in a successful parse, so failures are only
+              # tracked in a second run, when there is something to explain
+              _ ->
+                Process.put(:__abnf_parsec_furthest_error__, :none)
+                result = parsec_fun.(binary, [], [], context, line, byte_offset)
+                __abnf_explain__(result, explain_leftover?)
             end
           after
             if prev == nil do
@@ -323,14 +303,49 @@ defmodule AbnfParsec.Generator do
           end
         end
 
+        defp __abnf_explain__({:ok, acc, rest, context, line, offset}, explain_leftover?) do
+          # Picked up by `parse!/1` to explain why the rest was not parsed
+          if explain_leftover? do
+            Process.put(
+              :__abnf_parsec_leftover_reason__,
+              Process.get(:__abnf_parsec_furthest_error__)
+            )
+          end
+
+          {:ok, :lists.reverse(acc), rest, context, line, offset}
+        end
+
+        defp __abnf_explain__({:error, reason, rest, context, line, offset}, _) do
+          context = Map.drop(context, [:__abnf_path__, :__abnf_lookahead__])
+          error = {:error, reason, rest, context, line, offset}
+
+          case Process.get(:__abnf_parsec_furthest_error__) do
+            {best_offset, best_line, best_rest, best_reason, best_rules}
+            when best_offset > offset ->
+              if Process.get(:__abnf_parsec_callback_error__) == reason do
+                error
+              else
+                best_reason =
+                  if is_binary(best_reason), do: best_reason, else: inspect(best_reason)
+
+                {:error, "#{best_reason} (in #{Enum.join(best_rules, " > ")})", best_rest,
+                 context, best_line, best_offset}
+              end
+
+            _ ->
+              error
+          end
+        end
+
         # Records the failure if nothing got further, and returns the error with the
         # path of failing rules in its context. NimbleParsec hands a nested rule's error
         # to the parent unchanged, so the path only grows through actual nesting.
-        defp __abnf_record_error__({:error, reason, rest, context, line, offset}, rulename) do
+        defp __abnf_record_error__(error, rulename) do
+          {:error, reason, rest, context, line, offset} = error
           best = Process.get(:__abnf_parsec_furthest_error__)
 
           if best == nil or Map.has_key?(context, :__abnf_lookahead__) do
-            {:error, reason, rest, context, line, offset}
+            error
           else
             path = [rulename | Map.get(context, :__abnf_path__, [])]
 
