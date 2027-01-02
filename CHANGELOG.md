@@ -1,3 +1,9 @@
+## Unreleased
+
+### 🚀 Features
+
+- Support incremental alternatives (`=/`), for both user-defined and core rules (#2)
+
 ## v2.2.0 - 2027-01-01
 
 ### ⚠️ Compatibility

@@ -116,7 +116,8 @@ defmodule AbnfParsec do
 
   Note: alternatives (`a / b`) are compiled to ordered `NimbleParsec.choice/1`
   (first match wins) and repetitions are greedy. Put longer or more specific
-  alternatives first. Unknown rule names in options and shadowed prefix
+  alternatives first. Incremental alternatives (`a =/ c`) are appended after the
+  alternatives the rule already has. Unknown rule names in options and shadowed prefix
   alternatives emit compile-time warnings.
   """
   defmacro __using__(opts) do
@@ -135,7 +136,7 @@ defmodule AbnfParsec do
       |> Enum.into(%{})
       |> Map.update(:transform, %{}, &elem(Code.eval_quoted(&1), 0))
 
-    rulelist = Parser.parse!(abnf)
+    rulelist = abnf |> Parser.parse!() |> Generator.merge_incremental_rules()
     Analyzer.analyze(rulelist, opts, __CALLER__)
     code = Generator.generate(rulelist, opts)
     Generator.record_functions(code, __CALLER__.module)

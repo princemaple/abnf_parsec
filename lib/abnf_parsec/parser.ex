@@ -77,10 +77,11 @@ defmodule AbnfParsec.Parser do
     |> reduce({List, :to_string, []})
     |> unwrap_and_tag(:rulename)
 
-  define_as =
+  defined_as = fn operator ->
     repeat(c_wsp)
-    |> choice([string("="), string("=/")])
+    |> string(operator)
     |> repeat(c_wsp)
+  end
 
   group =
     ignore(string("("))
@@ -159,12 +160,19 @@ defmodule AbnfParsec.Parser do
 
   rule =
     parsec(:rulename)
-    |> ignore(define_as)
+    |> ignore(defined_as.("="))
     |> concat(elements)
     |> concat(c_nl)
     |> tag(:rule)
 
-  rulelist = times(choice([rule, repeat(c_wsp) |> concat(c_nl)]), min: 1)
+  incremental_rule =
+    parsec(:rulename)
+    |> ignore(defined_as.("=/"))
+    |> concat(elements)
+    |> concat(c_nl)
+    |> tag(:incremental_rule)
+
+  rulelist = times(choice([rule, incremental_rule, repeat(c_wsp) |> concat(c_nl)]), min: 1)
 
   def parse(text) do
     text |> normalize() |> rulelist()
@@ -202,6 +210,7 @@ defmodule AbnfParsec.Parser do
   defparsec :prose_val, prose_val
   defparsec :element, element
   defparsec :rule, rule
+  defparsec :incremental_rule, incremental_rule
   defparsec :rulelist, rulelist
 
   # Extension

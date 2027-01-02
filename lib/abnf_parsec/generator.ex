@@ -42,6 +42,53 @@ defmodule AbnfParsec.Generator do
     helpers ++ defs
   end
 
+  @doc """
+  Merges incremental alternatives (`name =/ elements`) into the rule they extend, which
+  is either an earlier rule or a core rule. Rule names are matched case-insensitively.
+  """
+  def merge_incremental_rules(rulelist) do
+    rulelist
+    |> Enum.reduce([], fn
+      {:incremental_rule, [{:rulename, name} | definition]}, acc ->
+        extend_rule(acc, name, definition)
+
+      node, acc ->
+        [node | acc]
+    end)
+    |> Enum.reverse()
+  end
+
+  defp extend_rule(acc, name, definition) do
+    extends? = fn node -> rule_named?(node, name) end
+
+    cond do
+      index = Enum.find_index(acc, extends?) ->
+        List.update_at(acc, index, &add_alternatives(&1, definition))
+
+      core_rule = Enum.find(@core_rules, extends?) ->
+        [add_alternatives(core_rule, definition) | acc]
+
+      true ->
+        raise ArgumentError,
+              "cannot extend rule #{inspect(name)} with \"=/\": " <>
+                "it has to be defined with \"=\" first"
+    end
+  end
+
+  defp rule_named?({:rule, [{:rulename, rulename} | _]}, name) do
+    String.downcase(rulename) == String.downcase(name)
+  end
+
+  defp rule_named?(_node, _name), do: false
+
+  defp add_alternatives({:rule, [rulename, element | comments]}, [new_element | new_comments]) do
+    alternation = {:alternation, alternatives(element) ++ alternatives(new_element)}
+    {:rule, [rulename, alternation | comments ++ new_comments]}
+  end
+
+  defp alternatives({:alternation, elements}), do: elements
+  defp alternatives(element), do: [element]
+
   # `mix nimble_parsec.compile` only writes out what goes through NimbleParsec's own
   # macros, so hand it the plain functions as well. No-op outside of that task.
   @doc false

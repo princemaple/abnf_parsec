@@ -185,6 +185,41 @@ defmodule AbnfParsec.ParserTest do
              Parser.parse(~s|rule = a (3b [c d]) / %x49 5"x" / %x51-59 / 1*2(b / c)|)
   end
 
+  test "parse incremental alternatives" do
+    assert [
+             rule: [{:rulename, "a"}, "1"],
+             incremental_rule: [
+               {:rulename, "a"},
+               {:alternation, ["2", "3"]},
+               {:comment, "more"}
+             ],
+             incremental_rule: [{:rulename, "a"}, "4"]
+           ] =
+             Parser.parse!("""
+             a = "1"
+             a =/ "2" / "3" ; more
+             a=/"4"
+             """)
+  end
+
+  test "ignores comments in the middle of a rule" do
+    for abnf <- [
+          ~s|a ; c\n = ("x" / "y") "z"|,
+          ~s|a = ; c\n ("x" / "y") "z"|,
+          ~s|a = ( ; c\n "x" / "y") "z"|,
+          ~s|a = ("x" ; c\n / "y") "z"|,
+          ~s|a = ("x" / ; c\n "y") "z"|,
+          ~s|a = ("x" / "y" ; c\n ) "z"|,
+          ~s|a = ("x" / "y") ; c\n "z"|,
+          ~s|a = ("x" / "y")\n ; c\n ; d\n "z"|
+        ] do
+      assert [rule: [rulename: "a", concatenation: [{:alternation, ["x", "y"]}, "z"]]] =
+               Parser.parse!(abnf)
+    end
+
+    assert [rule: [rulename: "a", option: ["x"]]] = Parser.parse!(~s|a = [ ; c\n "x" ; d\n ]|)
+  end
+
   test "parse!" do
     assert [rule: [rulename: "a", num_literal: [{:base, "x"}, "1"]]] =
              Parser.parse!("a = %x1\r\n")
