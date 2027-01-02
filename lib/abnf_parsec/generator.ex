@@ -20,8 +20,20 @@ defmodule AbnfParsec.Generator do
     required_core_rules = required_core_rules(rules)
     all_rules = required_core_rules ++ rules
 
+    rules_by_name =
+      Map.new(all_rules, fn {:rule, [{:rulename, rulename} | definition]} ->
+        {normalize_rulename(rulename), {rulename, definition}}
+      end)
+
     defs =
       for {:rule, [{:rulename, rulename} | definition]} <- all_rules do
+        # transform core rules by default for convenience
+        # TODO: maybe leave this to users or make it configurable
+        definition =
+          if rulename in @core_rulenames and not transformed?(rulename, opts),
+            do: mark_text(definition, rules_by_name, opts),
+            else: definition
+
         define(rulename, definition, opts)
       end
 
@@ -41,6 +53,81 @@ defmodule AbnfParsec.Generator do
 
     helpers ++ defs
   end
+
+  @doc """
+  Merges incremental alternatives (`name =/ elements`) into the rule they extend, which
+  is either an earlier rule or a core rule. Rule names are matched case-insensitively.
+  """
+  def merge_incremental_rules(rulelist) do
+    rulelist
+    |> Enum.reduce([], fn
+      {:incremental_rule, [{:rulename, name} | definition]}, acc ->
+        extend_rule(acc, name, definition)
+
+      node, acc ->
+        [node | acc]
+    end)
+    |> Enum.reverse()
+  end
+
+  @doc """
+  Makes options accept the spelling used in an incremental alternative, by renaming it
+  to the spelling of the rule it was merged into.
+  """
+  def resolve_option_names(opts, parsed, merged) do
+    names = for {:rule, [{:rulename, name} | _]} <- merged, do: name
+
+    aliases =
+      for {:incremental_rule, [{:rulename, name} | _]} <- parsed,
+          name not in names,
+          into: %{} do
+        {name, Enum.find(names, &(String.downcase(&1) == String.downcase(name)))}
+      end
+
+    resolve = &Map.get(aliases, &1, &1)
+
+    Map.new(opts, fn
+      {key, names} when key in [:ignore, :untag, :unwrap, :unbox, :skip] and is_list(names) ->
+        {key, names |> Enum.map(resolve) |> Enum.uniq()}
+
+      {:transform, transform} ->
+        {:transform, Map.new(transform, fn {name, value} -> {resolve.(name), value} end)}
+
+      opt ->
+        opt
+    end)
+  end
+
+  defp extend_rule(acc, name, definition) do
+    extends? = fn node -> rule_named?(node, name) end
+
+    cond do
+      index = Enum.find_index(acc, extends?) ->
+        List.update_at(acc, index, &add_alternatives(&1, definition))
+
+      core_rule = Enum.find(@core_rules, extends?) ->
+        [add_alternatives(core_rule, definition) | acc]
+
+      true ->
+        raise ArgumentError,
+              "cannot extend rule #{inspect(name)} with \"=/\": " <>
+                "it has to be defined with \"=\" first"
+    end
+  end
+
+  defp rule_named?({:rule, [{:rulename, rulename} | _]}, name) do
+    String.downcase(rulename) == String.downcase(name)
+  end
+
+  defp rule_named?(_node, _name), do: false
+
+  defp add_alternatives({:rule, [rulename, element | comments]}, [new_element | new_comments]) do
+    alternation = {:alternation, alternatives(element) ++ alternatives(new_element)}
+    {:rule, [rulename, alternation | comments ++ new_comments]}
+  end
+
+  defp alternatives({:alternation, elements}), do: elements
+  defp alternatives(element), do: [element]
 
   # `mix nimble_parsec.compile` only writes out what goes through NimbleParsec's own
   # macros, so hand it the plain functions as well. No-op outside of that task.
@@ -95,7 +182,7 @@ defmodule AbnfParsec.Generator do
 
     definition = expand(definition, opts[:mode] || :text)
 
-    definition = transform(rulename, definition, get_in(opts, [:transform, rulename]))
+    definition = transform(definition, get_in(opts, [:transform, rulename]))
 
     definition =
       cond do
@@ -279,17 +366,80 @@ defmodule AbnfParsec.Generator do
     found?
   end
 
-  defp transform(rulename, definition, transformations) do
-    transformations =
-      if is_nil(transformations) and rulename in @core_rulenames do
-        # transform core rules by default for convenience
-        # TODO: maybe leave this to users or make it configurable
-        [{:reduce, {List, :to_string, []}}]
-      else
-        List.wrap(transformations)
+  # Marks what can be reduced to a string. Alternatives that may produce tagged results,
+  # which `List.to_string/1` would raise on, are left as they are.
+  defp mark_text([element | comments], rules_by_name, opts) do
+    text? = &text?(&1, rules_by_name, opts, MapSet.new())
+
+    element =
+      case {text?.(element), element} do
+        {true, _} ->
+          {:text, element}
+
+        {false, {:alternation, alternatives}} ->
+          {:alternation,
+           alternatives
+           |> Enum.chunk_by(text?)
+           |> Enum.flat_map(fn [first | rest] = chunk ->
+             cond do
+               not text?.(first) -> chunk
+               rest == [] -> [{:text, first}]
+               true -> [{:text, {:alternation, chunk}}]
+             end
+           end)}
+
+        {false, _} ->
+          element
       end
 
-    Enum.reduce(transformations, definition, &do_transform/2)
+    [element | comments]
+  end
+
+  defp text?({:rulename, name}, rules_by_name, opts, visited) do
+    key = normalize_rulename(name)
+
+    with false <- MapSet.member?(visited, key),
+         {:ok, {rulename, definition}} <- Map.fetch(rules_by_name, key) do
+      option? = fn option -> rulename in Map.get(opts, option, []) end
+
+      cond do
+        option?.(:skip) or option?.(:ignore) ->
+          true
+
+        option?.(:unwrap) ->
+          false
+
+        option?.(:untag) or option?.(:unbox) or rulename in @core_rulenames ->
+          transformed?(rulename, opts) or
+            text?(definition, rules_by_name, opts, MapSet.put(visited, key))
+
+        true ->
+          false
+      end
+    else
+      _ -> true
+    end
+  end
+
+  defp text?({type, elements}, rules_by_name, opts, visited)
+       when type in [:concatenation, :alternation, :option, :repetition] do
+    text?(elements, rules_by_name, opts, visited)
+  end
+
+  defp text?({:exception, [range | _]}, rules_by_name, opts, visited) do
+    text?(range, rules_by_name, opts, visited)
+  end
+
+  defp text?(elements, rules_by_name, opts, visited) when is_list(elements) do
+    Enum.all?(elements, &text?(&1, rules_by_name, opts, visited))
+  end
+
+  defp text?(_, _, _, _), do: true
+
+  defp transformed?(rulename, opts), do: get_in(opts, [:transform, rulename]) != nil
+
+  defp transform(definition, transformations) do
+    transformations |> List.wrap() |> Enum.reduce(definition, &do_transform/2)
   end
 
   defp do_transform(transformation, definition) do
@@ -378,6 +528,10 @@ defmodule AbnfParsec.Generator do
   defp expand(list, mode) when is_list(list) do
     [element] = Enum.reject(list, &match?({:comment, _}, &1))
     expand(element, mode)
+  end
+
+  defp expand({:text, element}, mode) do
+    do_transform({:reduce, {List, :to_string, []}}, expand(element, mode))
   end
 
   defp expand({:rulename, rulename}, _mode) do

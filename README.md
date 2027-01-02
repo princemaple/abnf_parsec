@@ -190,6 +190,8 @@ Because `AbnfParsec` compiles rules to [`NimbleParsec`](https://hexdocs.pm/nimbl
 
   `AbnfParsec` emits compile-time warnings for common shadowing patterns (such as `"a" / "ab"`, `"HEADER" / "HEADER.FIELDS"`, or `seq-number / seq-range`), though more general overlaps across rules still require manual ordering.
 
+- **Incremental alternatives (`=/`):** `name =/ c` appends `c` to the alternatives of an earlier `name = a / b`, so it is tried last. Core rules can be extended too, e.g. `ALPHA =/ "_"`. Extending a rule that is not defined yet raises at compile time.
+
 - **Greedy repetition (`*`, `1*`, `m*n`):** Repetitions consume as much as possible and do not give back characters to satisfy a following element. For example, `*ALPHA "z"` will never match `"abz"` because `*ALPHA` consumes the `"z"`.
 
 - **Left recursion and empty repetition:** Left-recursive rules (`a = a "x" / "y"`) and unbounded repetitions of something that can match nothing (`*["x"]`) make the parser loop forever. Both emit compile-time warnings. Rewrite them with a plain repetition, e.g. `a = "y" *"x"`.
@@ -197,6 +199,22 @@ Because `AbnfParsec` compiles rules to [`NimbleParsec`](https://hexdocs.pm/nimbl
 - **Case-sensitive option names:** While ABNF rule names themselves are case-insensitive, rule names passed in `:ignore`, `:untag`, `:unwrap`, `:unbox`, `:skip`, and `:transform` match the exact spelling in the grammar. Misspelled or differently cased names emit a compile-time warning.
 
 - **Large grammars:** Pass `private: true` together with `parse: :entry_rule` so the Erlang compiler can eliminate unreachable rules and reduce both compile time and BEAM size.
+
+## Comments
+
+Comments are supported wherever RFC 5234 allows them, including in the middle of a rule. As in the RFC, a rule only continues on the next line if that line is indented, and this applies to comment lines too:
+
+```abnf
+a = "x"   ; first
+  ; an indented comment does not end the rule
+  / "y"   ; second
+```
+
+RFC 5234 limits comments to printable ASCII. To allow other characters, list them in your config. This is read when `abnf_parsec` is compiled, so run `mix deps.compile abnf_parsec --force` after changing it:
+
+```elixir
+config :abnf_parsec, :extra_utf8_range, [0x00A0..0x024F, 0x2190..0x21FF]
+```
 
 ## Length-prefixed data (e.g. IMAP literals)
 
