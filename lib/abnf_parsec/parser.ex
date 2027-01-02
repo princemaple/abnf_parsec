@@ -32,12 +32,12 @@ defmodule AbnfParsec.Parser do
     |> ignore(string("\""))
 
   case_insensitive_string_literal =
-    ignore(string("%i"))
+    ignore(choice([string("%i"), string("%I")]))
     |> concat(string_literal)
     |> unwrap_and_tag(:case_insensitive)
 
   case_sensitive_string_literal =
-    ignore(string("%s"))
+    ignore(choice([string("%s"), string("%S")]))
     |> concat(string_literal)
     |> unwrap_and_tag(:case_sensitive)
 
@@ -48,25 +48,33 @@ defmodule AbnfParsec.Parser do
       case_sensitive_string_literal
     ])
 
-  number = ascii_string([?0..?9, ?A..?F, ?a..?f], min: 1)
+  bases = [
+    {~c"xX", "x", ascii_string([?0..?9, ?A..?F, ?a..?f], min: 1)},
+    {~c"dD", "d", ascii_string([?0..?9], min: 1)},
+    {~c"bB", "b", ascii_string([?0..?1], min: 1)}
+  ]
 
-  numeric =
-    ignore(string("%"))
-    |> ascii_string(~c"xbd", 1)
-    |> unwrap_and_tag(:base)
-    |> concat(number)
+  numeric = fn with_number ->
+    choice(
+      for {chars, base, number} <- bases do
+        ignore(string("%"))
+        |> concat(ascii_char(chars) |> replace(base) |> unwrap_and_tag(:base))
+        |> concat(number)
+        |> with_number.(number)
+      end
+    )
+  end
 
-  defcombinatorp :num_literal, numeric |> tag(:num_literal)
+  defcombinatorp :num_literal, numeric.(fn start, _ -> start end) |> tag(:num_literal)
 
   num_range =
-    numeric
-    |> ignore(string("-"))
-    |> concat(number)
+    numeric.(fn start, number -> start |> ignore(string("-")) |> concat(number) end)
     |> tag(:num_range)
 
   num_sequence =
-    numeric
-    |> times(ignore(string(".")) |> concat(number), min: 1)
+    numeric.(fn start, number ->
+      times(start, ignore(string(".")) |> concat(number), min: 1)
+    end)
     |> tag(:num_sequence)
 
   num_val = choice([num_range, num_sequence, parsec(:num_literal)])
@@ -100,7 +108,7 @@ defmodule AbnfParsec.Parser do
 
   prose_val =
     ignore(string("<"))
-    |> ascii_string([0x20..0x3D, 0x3F..0x7E], min: 1)
+    |> ascii_string([0x20..0x3D, 0x3F..0x7E], min: 0)
     |> ignore(string(">"))
     |> unwrap_and_tag(:prose_val)
 
@@ -172,6 +180,15 @@ defmodule AbnfParsec.Parser do
     |> concat(c_nl)
     |> tag(:incremental_rule)
 
+  rule_start =
+    optional(
+      parsec(:rulename)
+      |> optional(
+        choice([defined_as.("=/"), defined_as.("=")])
+        |> optional(parsec(:alternation))
+      )
+    )
+
   rulelist = times(choice([rule, incremental_rule, repeat(c_wsp) |> concat(c_nl)]), min: 1)
 
   def parse(text) do
@@ -184,11 +201,37 @@ defmodule AbnfParsec.Parser do
         syntax
 
       {:ok, _, leftover, _, _, _} ->
-        raise AbnfParsec.LeftoverTokenError, "Leftover: #{leftover}"
+        raise AbnfParsec.LeftoverTokenError, syntax_error(text, leftover)
 
-      {:error, error, _, _, _, _} ->
-        raise AbnfParsec.UnexpectedTokenError, error
+      {:error, _, _, _, _, _} ->
+        raise AbnfParsec.UnexpectedTokenError, syntax_error(text, normalize(text))
     end
+  end
+
+  # `unparsed` starts with the rule that failed to parse. Parses it once more without
+  # requiring the line to end, in order to find out how far it is valid.
+  defp syntax_error(text, unparsed) do
+    rest =
+      case rule_start(unparsed) do
+        {:ok, _, rest, _, _, _} -> rest
+        {:error, _, rest, _, _, _} -> rest
+      end
+
+    normalized = normalize(text)
+    valid = binary_part(normalized, 0, byte_size(normalized) - byte_size(rest))
+    valid_lines = String.split(valid, "\r\n")
+    column = String.length(List.last(valid_lines)) + 1
+
+    # Empty lines are dropped by `normalize/1`
+    {line, number} =
+      text
+      |> String.split(["\r\n", "\n"])
+      |> Enum.with_index(1)
+      |> Enum.reject(fn {line, _} -> line == "" end)
+      |> Enum.at(length(valid_lines) - 1, {"", 1})
+
+    "invalid ABNF at line #{number}, column #{column}:\n\n" <>
+      "    #{line}\n" <> "    #{String.duplicate(" ", column - 1)}^"
   end
 
   def normalize(text) do
@@ -212,6 +255,7 @@ defmodule AbnfParsec.Parser do
   defparsec :rule, rule
   defparsec :incremental_rule, incremental_rule
   defparsec :rulelist, rulelist
+  defparsecp :rule_start, rule_start
 
   # Extension
 

@@ -277,6 +277,14 @@ defmodule AbnfParsec.Generator do
           try do
             case parsec_fun.(binary, [], [], context, line, byte_offset) do
               {:ok, acc, rest, context, line, offset} ->
+                # Picked up by `parse!/1` to explain why the rest was not parsed
+                if Process.get(:__abnf_parsec_leftover_reason__) != nil do
+                  Process.put(
+                    :__abnf_parsec_leftover_reason__,
+                    Process.get(:__abnf_parsec_furthest_error__)
+                  )
+                end
+
                 {:ok, :lists.reverse(acc), rest, context, line, offset}
 
               {:error, reason, err_rest, err_context, err_line, err_offset} ->
@@ -508,7 +516,8 @@ defmodule AbnfParsec.Generator do
     |> String.to_atom()
   end
 
-  defp base_num(num, base) do
+  @doc false
+  def base_num(num, base) do
     String.to_integer(
       num,
       case base do
@@ -663,13 +672,17 @@ defmodule AbnfParsec.Generator do
     expanded = expand(repeated, mode)
     repeated = if separate_repeats?(repeat, repeated), do: separate(expanded), else: expanded
 
+    # NimbleParsec requires `:max` to be positive and greater than `:min`
+    max = repeat[:max]
+    times = if max && max in [0, repeat[:min]], do: max, else: repeat[:times]
+
     case repeat do
       [] ->
         quote do
           repeat(unquote(repeated))
         end
 
-      [times: times] ->
+      _ when is_integer(times) ->
         quote do
           duplicate(unquote(repeated), unquote(times))
         end

@@ -65,7 +65,44 @@ defmodule AbnfParsec.ParserTest do
     assert {:ok, [case_sensitive: "WxYz"], "", %{}, {1, 0}, 8} = Parser.char_val(~s|%s"WxYz"|)
   end
 
+  test "prefixes are case-insensitive" do
+    assert {:ok, [num_range: [{:base, "x"}, "41", "5a"]], "", _, _, _} =
+             Parser.num_val("%X41-5a")
+
+    assert {:ok, [num_sequence: [{:base, "d"}, "65", "66"]], "", _, _, _} =
+             Parser.num_val("%D65.66")
+
+    assert {:ok, [num_literal: [{:base, "b"}, "101"]], "", _, _, _} = Parser.num_val("%B101")
+    assert {:ok, [case_sensitive: "x"], "", _, _, _} = Parser.char_val(~s|%S"x"|)
+    assert {:ok, [case_insensitive: "x"], "", _, _, _} = Parser.char_val(~s|%I"x"|)
+  end
+
+  test "digits have to fit the base" do
+    assert {:ok, _, "A", _, _, _} = Parser.num_val("%d6A")
+    assert {:ok, _, "2", _, _, _} = Parser.num_val("%b12")
+  end
+
+  test "reports the position of syntax errors" do
+    for {abnf, line, column} <- [
+          {~s|1 = "x"|, 1, 1},
+          {~s|a : "x"|, 1, 2},
+          {~s|a = %b12|, 1, 8},
+          {~s|a = "x"\n\r\n\n  \nb = ("y"\nc = "z"|, 5, 5},
+          {~s|a = "x"\n; c\n  / "y"|, 2, 1},
+          {~s|a = "x"\n  / "y" ; d\n  / "z" ?|, 3, 8}
+        ] do
+      error = catch_error(Parser.parse!(abnf))
+      text = abnf |> String.split(["\r\n", "\n"]) |> Enum.at(line - 1)
+
+      assert Exception.message(error) ==
+               "invalid ABNF at line #{line}, column #{column}:\n\n" <>
+                 "    #{text}\n    #{String.duplicate(" ", column - 1)}^"
+    end
+  end
+
   test "parse prose_val" do
+    assert {:ok, [prose_val: ""], "", %{}, {1, 0}, 2} = Parser.prose_val("<>")
+
     assert {:ok, [prose_val: "something"], "", %{}, {1, 0}, 11} = Parser.prose_val("<something>")
 
     assert {:ok, [prose_val: "as a last resort"], "", %{}, {1, 0}, 18} =

@@ -114,6 +114,9 @@ defmodule AbnfParsec do
     - `:parse` (`atom`) - described in module doc, needs to be an atom that is in
       normalized form of its original string rulename
 
+  Options are evaluated at compile time, before the body of the module. They can use
+  aliases, sigils and function calls, but not module attributes.
+
   Note: alternatives (`a / b`) are compiled to ordered `NimbleParsec.choice/1`
   (first match wins) and repetitions are greedy. Put longer or more specific
   alternatives first. Incremental alternatives (`a =/ c`) are appended after the
@@ -122,6 +125,8 @@ defmodule AbnfParsec do
   repetitions of something that can match nothing, as both make the parser loop forever.
   """
   defmacro __using__(opts) do
+    opts = eval_opts(opts, __CALLER__)
+
     {abnf, external_resource} =
       case Keyword.fetch(opts, :abnf_file) do
         {:ok, filepath} ->
@@ -135,18 +140,17 @@ defmodule AbnfParsec do
 
     parse = Keyword.get(opts, :parse)
 
-    opts =
-      opts
-      |> Enum.into(%{})
-      |> Map.update(:transform, %{}, &elem(Code.eval_quoted(&1), 0))
+    opts = opts |> Map.new() |> Map.put_new(:transform, %{})
 
     parsed = Parser.parse!(abnf)
     rulelist = Generator.merge_incremental_rules(parsed)
     opts = Generator.resolve_option_names(opts, parsed, rulelist)
+    Analyzer.validate!(rulelist, opts)
     Analyzer.analyze(rulelist, opts, __CALLER__)
     code = Generator.generate(rulelist, opts)
     Generator.record_functions(code, __CALLER__.module)
     parse_warning = Analyzer.parse_warning(rulelist, opts)
+    rule_warnings = Analyzer.undefined_rule_warnings(rulelist, opts)
 
     if debug? do
       code
@@ -166,15 +170,15 @@ defmodule AbnfParsec do
       unquote(external_resource)
       unquote(code)
 
-      if unquote(parse_warning) do
-        # The entry point may still be defined by the module itself
+      if unquote(parse_warning != nil or rule_warnings != []) do
+        # The entry point and rules may still be defined by the module itself
         Module.put_attribute(
           __MODULE__,
-          :__abnf_parse_warning__,
-          {unquote(parse), unquote(parse_warning)}
+          :__abnf_undefined_warnings__,
+          unquote(Macro.escape({parse, parse_warning, rule_warnings}))
         )
 
-        @before_compile {AbnfParsec.Analyzer, :warn_undefined_parse}
+        @before_compile {AbnfParsec.Analyzer, :warn_undefined}
       end
 
       if unquote(parse) do
@@ -183,18 +187,60 @@ defmodule AbnfParsec do
         end
 
         def parse!(text) do
-          case parse(text) do
+          Process.put(:__abnf_parsec_leftover_reason__, :none)
+
+          {result, reason} =
+            try do
+              {parse(text), Process.get(:__abnf_parsec_leftover_reason__)}
+            after
+              Process.delete(:__abnf_parsec_leftover_reason__)
+            end
+
+          case result do
             {:ok, syntax, "", _, _, _} ->
               syntax
 
-            {:ok, _, leftover, _, _, _} ->
-              raise %{unquote(leftover_error) | message: "Leftover: #{leftover}"}
+            {:ok, _, leftover, _, {line, line_offset}, offset} ->
+              explanation =
+                case reason do
+                  {error_offset, {line, line_offset}, _, error, rules}
+                  when error_offset >= offset and is_binary(error) ->
+                    "#{error} (in #{Enum.join(rules, " > ")}) " <>
+                      "at line #{line}, column #{error_offset - line_offset + 1}"
 
-            {:error, error, _, _, _, _} ->
-              raise %{unquote(unexpected_error) | message: error}
+                  _ ->
+                    "expected end of input at line #{line}, column #{offset - line_offset + 1}"
+                end
+
+              raise %{
+                unquote(leftover_error)
+                | message: "Leftover: #{leftover}\n\n#{explanation}"
+              }
+
+            {:error, error, _, _, {line, line_offset}, offset} ->
+              raise %{
+                unquote(unexpected_error)
+                | message: "#{error} at line #{line}, column #{offset - line_offset + 1}"
+              }
           end
         end
       end
     end
+  end
+
+  # Evaluated at compile time, so that options can use aliases, sigils and function calls
+  defp eval_opts(opts, env) do
+    Macro.prewalk(opts, fn
+      {:@, _, [{name, _, context}]} when is_atom(name) and is_atom(context) ->
+        raise ArgumentError,
+              "module attribute @#{name} cannot be used in the options of AbnfParsec, " <>
+                "as they are evaluated before module attributes are set"
+
+      node ->
+        node
+    end)
+
+    {opts, _} = Code.eval_quoted(opts, [], env)
+    opts
   end
 end

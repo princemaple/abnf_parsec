@@ -4,9 +4,16 @@
 
 - Support incremental alternatives (`=/`), for both user-defined and core rules (#2)
 - Warn about left-recursive rules and endless repetitions, e.g. `*["x"]`
+- Report the line and column of syntax errors in the ABNF
+- Explain undefined rules, duplicate rules, invalid codepoints, ranges and repeats, and
+  an invalid `:mode`, instead of failing with an unrelated error
+- Include the position in the errors of `parse!/1`, and for leftover input also the reason.
+  Check any code that matches on these messages
+- Allow aliases, sigils and function calls in the options
 
 ### 🐛 Bug Fixes
 
+- Support uppercase prefixes (`%X41`, `%S"x"`), `5*5"x"`, `*0"x"` and empty prose (`<>`)
 - Recompile when the file given in `:abnf_file` changes
 - Raise the proper exceptions from `parse!/1` in releases when using `runtime: false`
 

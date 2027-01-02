@@ -25,10 +25,12 @@ defmodule AbnfParsec.BuildTest do
 
     refute Enum.any?(imports, fn {mod, _, _} -> inspect(mod) =~ ~r/^(AbnfParsec|NimbleParsec)/ end)
 
-    assert_raise AbnfParsec.UnexpectedTokenError, ~s|expected string "x"|, fn ->
-      module.parse!("q")
-    end
+    assert_raise AbnfParsec.UnexpectedTokenError,
+                 ~s|expected string "x" at line 1, column 1|,
+                 fn ->
+                   module.parse!("q")
+                 end
 
-    assert_raise AbnfParsec.LeftoverTokenError, "Leftover: q", fn -> module.parse!("xq") end
+    assert_raise AbnfParsec.LeftoverTokenError, ~r/^Leftover: q\n/, fn -> module.parse!("xq") end
   end
 end

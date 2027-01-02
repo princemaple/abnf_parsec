@@ -34,6 +34,106 @@ defmodule AbnfParsec.Analyzer do
   end
 
   @doc """
+  Raises on grammars and options that no parser can be generated from.
+  """
+  def validate!(rulelist, opts) do
+    mode = Map.get(opts, :mode, :text)
+
+    unless mode in [:text, :byte] do
+      raise ArgumentError, "expected :mode option to be :text or :byte, got: #{inspect(mode)}"
+    end
+
+    skipped = List.wrap(Map.get(opts, :skip, []))
+
+    rules =
+      for {:rule, [{:rulename, name} | definition]} <- rulelist, name not in skipped do
+        {name, definition}
+      end
+
+    Enum.reduce(rules, MapSet.new(), fn {name, _}, seen ->
+      norm = Generator.normalize_rulename(name)
+
+      if norm in seen do
+        raise ArgumentError,
+              "rule #{inspect(name)} is defined more than once; " <>
+                "use \"=/\" to add alternatives to a rule"
+      end
+
+      MapSet.put(seen, norm)
+    end)
+
+    for {name, definition} <- rules, node <- nodes(definition) do
+      if problem = problem(node, mode) do
+        raise ArgumentError, "in rule #{inspect(name)}, #{describe_node(node)} #{problem}"
+      end
+    end
+
+    :ok
+  end
+
+  defp nodes({_type, children} = node) when is_list(children), do: [node | nodes(children)]
+  defp nodes(nodes) when is_list(nodes), do: Enum.flat_map(nodes, &nodes/1)
+  defp nodes(node), do: [node]
+
+  defp problem({:repetition, [{:repeat, repeat}, _]}, _mode) do
+    if repeat[:max] && repeat[:min] && repeat[:min] > repeat[:max] do
+      "has a minimum that is greater than its maximum"
+    end
+  end
+
+  defp problem({type, [{:base, base} | nums]}, mode)
+       when type in [:num_literal, :num_range, :num_sequence] do
+    nums = Enum.map(nums, &Generator.base_num(&1, base))
+
+    cond do
+      type == :num_range and hd(nums) > List.last(nums) ->
+        "has a start that is greater than its end"
+
+      mode == :text and Enum.any?(nums, &(&1 in 0xD800..0xDFFF or &1 > 0x10FFFF)) ->
+        "is not a valid Unicode codepoint; use `mode: :byte` to match raw bytes"
+
+      true ->
+        nil
+    end
+  end
+
+  defp problem(_node, _mode), do: nil
+
+  @doc """
+  Returns the warnings for rules that are referred to but not defined in the grammar,
+  as a list of `{rule, warning}`. The module may still define them itself.
+  """
+  def undefined_rule_warnings(rulelist, opts) do
+    rules = for {:rule, _} = rule <- rulelist, do: rule
+    skipped = List.wrap(Map.get(opts, :skip, []))
+
+    {skipped_rules, rules} =
+      Enum.split_with(
+        Generator.required_core_rules(rules) ++ rules,
+        fn {:rule, [{:rulename, name} | _]} -> name in skipped end
+      )
+
+    names = for {:rule, [{:rulename, name} | _]} <- rules, do: name
+    skipped_names = for {:rule, [{:rulename, name} | _]} <- skipped_rules, do: name
+    defined = MapSet.new(names, &Generator.normalize_rulename/1)
+
+    for {:rule, [{:rulename, name} | definition]} <- rules,
+        {:rulename, reference} <- nodes(definition),
+        norm = Generator.normalize_rulename(reference),
+        norm not in defined,
+        uniq: true do
+      reason =
+        if Enum.any?(skipped_names, &(Generator.normalize_rulename(&1) == norm)) do
+          "which is in the :skip option but not defined by the module"
+        else
+          "which is not defined#{suggestion_hint(reference, names, &inspect/1)}"
+        end
+
+      {norm, "rule #{inspect(name)} refers to rule #{inspect(reference)}, #{reason}"}
+    end
+  end
+
+  @doc """
   Returns the warning for a `:parse` option that names no rule in the grammar, if any.
   """
   def parse_warning(rulelist, opts) do
@@ -52,12 +152,19 @@ defmodule AbnfParsec.Analyzer do
     end
   end
 
-  # `@before_compile` callback, as the module may define the entry point itself.
-  def warn_undefined_parse(env) do
-    {parse, message} = Module.get_attribute(env.module, :__abnf_parse_warning__)
+  # `@before_compile` callback, as the module may define the entry point and rules itself.
+  def warn_undefined(env) do
+    {parse, parse_warning, rule_warnings} =
+      Module.get_attribute(env.module, :__abnf_undefined_warnings__)
 
-    unless Module.defines?(env.module, {parse, 1}) or Module.defines?(env.module, {parse, 2}) do
+    defines? = &Module.defines?(env.module, {&1, &2})
+
+    for {rule, message} <- rule_warnings, not defines?.(:"#{rule}__0", 6) do
       IO.warn(message, Macro.Env.stacktrace(env))
+    end
+
+    if parse_warning && not (defines?.(parse, 1) or defines?.(parse, 2)) do
+      IO.warn(parse_warning, Macro.Env.stacktrace(env))
     end
 
     nil
@@ -374,10 +481,10 @@ defmodule AbnfParsec.Analyzer do
         {:ok, {str, false}}
 
       {:num_literal, [{:base, base}, num]} ->
-        {:ok, {<<base_num(num, base)::utf8>>, false}}
+        {:ok, {<<Generator.base_num(num, base)::utf8>>, false}}
 
       {:num_sequence, [{:base, base} | nums]} ->
-        str = nums |> Enum.map(&base_num(&1, base)) |> to_string()
+        str = nums |> Enum.map(&Generator.base_num(&1, base)) |> to_string()
         {:ok, {str, false}}
 
       {:concatenation, [first | rest]} ->
@@ -417,10 +524,10 @@ defmodule AbnfParsec.Analyzer do
         {:ok, {str, false}}
 
       {:num_literal, [{:base, base}, num]} ->
-        {:ok, {<<base_num(num, base)::utf8>>, false}}
+        {:ok, {<<Generator.base_num(num, base)::utf8>>, false}}
 
       {:num_sequence, [{:base, base} | nums]} ->
-        str = nums |> Enum.map(&base_num(&1, base)) |> to_string()
+        str = nums |> Enum.map(&Generator.base_num(&1, base)) |> to_string()
         {:ok, {str, false}}
 
       {:concatenation, [first | _rest]} ->
@@ -524,23 +631,14 @@ defmodule AbnfParsec.Analyzer do
     end
   end
 
-  defp base_num(num, base) do
-    String.to_integer(
-      num,
-      case base do
-        "x" -> 16
-        "d" -> 10
-        "b" -> 2
-      end
-    )
-  end
-
   defp describe_node(str) when is_binary(str), do: inspect(str)
   defp describe_node({:case_insensitive, str}), do: "%i#{inspect(str)}"
   defp describe_node({:case_sensitive, str}), do: "%s#{inspect(str)}"
   defp describe_node({:rulename, name}), do: name
   defp describe_node({:num_literal, [{:base, b}, n]}), do: "%#{b}#{n}"
   defp describe_node({:num_sequence, [{:base, b} | ns]}), do: "%#{b}#{Enum.join(ns, ".")}"
+
+  defp describe_node({:num_range, [{:base, b}, first, last]}), do: "%#{b}#{first}-#{last}"
 
   defp describe_node({:concatenation, elements}) do
     elements
