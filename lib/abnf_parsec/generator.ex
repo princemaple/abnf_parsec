@@ -467,6 +467,7 @@ defmodule AbnfParsec.Generator do
   defp returns_string?({:reduce, {List, :to_string, []}}), do: true
   defp returns_string?({:reduce, {Enum, :join, _}}), do: true
   defp returns_string?({:reduce, {:erlang, :iolist_to_binary, []}}), do: true
+  defp returns_string?({:reduce, {IO, :iodata_to_binary, []}}), do: true
 
   defp returns_string?({:map, {String, fun, _}}) do
     fun in [:upcase, :downcase, :capitalize, :trim, :replace, :to_string]
