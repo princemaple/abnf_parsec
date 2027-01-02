@@ -3,6 +3,12 @@
 ### 🚀 Features
 
 - Support incremental alternatives (`=/`), for both user-defined and core rules (#2)
+- Warn about left-recursive rules and endless repetitions, e.g. `*["x"]`
+
+### 🐛 Bug Fixes
+
+- Recompile when the file given in `:abnf_file` changes
+- Raise the proper exceptions from `parse!/1` in releases when using `runtime: false`
 
 ## v2.2.0 - 2027-01-01
 

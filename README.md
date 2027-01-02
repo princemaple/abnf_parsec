@@ -23,10 +23,13 @@ and can be installed by adding `abnf_parsec` to your list of dependencies in `mi
 ```elixir
 def deps do
   [
-    {:abnf_parsec, "~> 2.0", runtime: false}
+    {:abnf_parsec, "~> 2.0"}
   ]
 end
 ```
+
+With `runtime: false` the exception modules are left out of releases. `parse!/1` still raises the
+same exceptions then, but `Exception.message/1` cannot format them.
 
 Documentation can be generated with [ExDoc](https://github.com/elixir-lang/ex_doc)
 and published on [HexDocs](https://hexdocs.pm). Once published, the docs can
@@ -190,6 +193,8 @@ Because `AbnfParsec` compiles rules to [`NimbleParsec`](https://hexdocs.pm/nimbl
 - **Incremental alternatives (`=/`):** `name =/ c` appends `c` to the alternatives of an earlier `name = a / b`, so it is tried last. Core rules can be extended too, e.g. `ALPHA =/ "_"`. Extending a rule that is not defined yet raises at compile time.
 
 - **Greedy repetition (`*`, `1*`, `m*n`):** Repetitions consume as much as possible and do not give back characters to satisfy a following element. For example, `*ALPHA "z"` will never match `"abz"` because `*ALPHA` consumes the `"z"`.
+
+- **Left recursion and empty repetition:** Left-recursive rules (`a = a "x" / "y"`) and unbounded repetitions of something that can match nothing (`*["x"]`) make the parser loop forever. Both emit compile-time warnings. Rewrite them with a plain repetition, e.g. `a = "y" *"x"`.
 
 - **Case-sensitive option names:** While ABNF rule names themselves are case-insensitive, rule names passed in `:ignore`, `:untag`, `:unwrap`, `:unbox`, `:skip`, and `:transform` match the exact spelling in the grammar. Misspelled or differently cased names emit a compile-time warning.
 

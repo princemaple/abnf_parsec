@@ -118,13 +118,17 @@ defmodule AbnfParsec do
   (first match wins) and repetitions are greedy. Put longer or more specific
   alternatives first. Incremental alternatives (`a =/ c`) are appended after the
   alternatives the rule already has. Unknown rule names in options and shadowed prefix
-  alternatives emit compile-time warnings.
+  alternatives emit compile-time warnings, and so do left-recursive rules and unbounded
+  repetitions of something that can match nothing, as both make the parser loop forever.
   """
   defmacro __using__(opts) do
-    abnf =
+    {abnf, external_resource} =
       case Keyword.fetch(opts, :abnf_file) do
-        {:ok, filepath} -> File.read!(filepath)
-        :error -> Keyword.fetch!(opts, :abnf)
+        {:ok, filepath} ->
+          {File.read!(filepath), quote(do: @external_resource(unquote(Path.expand(filepath))))}
+
+        :error ->
+          {Keyword.fetch!(opts, :abnf), nil}
       end
 
     debug? = Keyword.get(opts, :debug, false)
@@ -151,9 +155,15 @@ defmodule AbnfParsec do
       |> IO.puts()
     end
 
+    # Inlined, as the exception modules are not available at runtime in releases
+    # when the dependency is set to `runtime: false`
+    leftover_error = Macro.escape(%AbnfParsec.LeftoverTokenError{})
+    unexpected_error = Macro.escape(%AbnfParsec.UnexpectedTokenError{})
+
     quote do
       import NimbleParsec
 
+      unquote(external_resource)
       unquote(code)
 
       if unquote(parse_warning) do
@@ -178,10 +188,10 @@ defmodule AbnfParsec do
               syntax
 
             {:ok, _, leftover, _, _, _} ->
-              raise AbnfParsec.LeftoverTokenError, "Leftover: #{leftover}"
+              raise %{unquote(leftover_error) | message: "Leftover: #{leftover}"}
 
             {:error, error, _, _, _, _} ->
-              raise AbnfParsec.UnexpectedTokenError, error
+              raise %{unquote(unexpected_error) | message: error}
           end
         end
       end
