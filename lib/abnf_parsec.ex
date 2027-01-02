@@ -198,6 +198,17 @@ defmodule AbnfParsec do
               Process.delete(:__abnf_parsec_leftover_reason__)
             end
 
+          # In characters, or in bytes with `mode: :byte`
+          column = fn line_offset, offset ->
+            size = offset - line_offset
+
+            if unquote(opts[:mode] != :byte) and offset <= byte_size(text) do
+              String.length(binary_part(text, line_offset, size)) + 1
+            else
+              size + 1
+            end
+          end
+
           case result do
             {:ok, syntax, "", _, _, _} ->
               syntax
@@ -206,12 +217,14 @@ defmodule AbnfParsec do
               explanation =
                 case reason do
                   {error_offset, {line, line_offset}, _, error, rules}
-                  when error_offset >= offset and is_binary(error) ->
+                  when error_offset >= offset ->
+                    error = if is_binary(error), do: error, else: inspect(error)
+
                     "#{error} (in #{Enum.join(rules, " > ")}) " <>
-                      "at line #{line}, column #{error_offset - line_offset + 1}"
+                      "at line #{line}, column #{column.(line_offset, error_offset)}"
 
                   _ ->
-                    "expected end of input at line #{line}, column #{offset - line_offset + 1}"
+                    "expected end of input at line #{line}, column #{column.(line_offset, offset)}"
                 end
 
               raise %{
@@ -222,7 +235,7 @@ defmodule AbnfParsec do
             {:error, error, _, _, {line, line_offset}, offset} ->
               raise %{
                 unquote(unexpected_error)
-                | message: "#{error} at line #{line}, column #{offset - line_offset + 1}"
+                | message: "#{error} at line #{line}, column #{column.(line_offset, offset)}"
               }
           end
         end

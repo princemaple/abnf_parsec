@@ -433,8 +433,11 @@ defmodule AbnfParsec.Generator do
           false
 
         option?.(:untag) or option?.(:unbox) or rulename in @core_rulenames ->
-          transformed?(rulename, opts) or
+          if transformed?(rulename, opts) do
+            opts.transform[rulename] |> List.wrap() |> List.last() |> returns_string?()
+          else
             text?(definition, rules_by_name, opts, MapSet.put(visited, key))
+          end
 
         true ->
           false
@@ -458,6 +461,19 @@ defmodule AbnfParsec.Generator do
   end
 
   defp text?(_, _, _, _), do: true
+
+  # Transformations can return anything, so only those known to return strings count
+  defp returns_string?({:replace, value}), do: is_binary(value)
+  defp returns_string?({:reduce, {List, :to_string, []}}), do: true
+  defp returns_string?({:reduce, {Enum, :join, _}}), do: true
+  defp returns_string?({:reduce, {:erlang, :iolist_to_binary, []}}), do: true
+  defp returns_string?({:reduce, {IO, :iodata_to_binary, []}}), do: true
+
+  defp returns_string?({:map, {String, fun, _}}) do
+    fun in [:upcase, :downcase, :capitalize, :trim, :replace, :to_string]
+  end
+
+  defp returns_string?(_), do: false
 
   defp transformed?(rulename, opts), do: get_in(opts, [:transform, rulename]) != nil
 
@@ -555,7 +571,14 @@ defmodule AbnfParsec.Generator do
   end
 
   defp expand({:text, element}, mode) do
-    do_transform({:reduce, {List, :to_string, []}}, expand(element, mode))
+    # `List.to_string/1` would encode bytes above 127 as codepoints
+    to_text =
+      case mode do
+        :text -> {List, :to_string, []}
+        :byte -> {:erlang, :iolist_to_binary, []}
+      end
+
+    do_transform({:reduce, to_text}, expand(element, mode))
   end
 
   defp expand({:rulename, rulename}, _mode) do
