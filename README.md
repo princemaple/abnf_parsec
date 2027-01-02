@@ -13,7 +13,7 @@ Parses ABNF with a parser written with `nimble_parsec`, emits parser consists of
 
 - Brevity - flattens unnecessary nesting in parsed ABNF
 - Easy to config and customize
-- Full test coverage
+- Compile-time warnings for common mistakes in grammars and options
 
 ## Installation
 
@@ -105,7 +105,7 @@ end
 # IPv4Parser.parse!("10.0.0.1")
 
 iex> IPv4Parser.parse! "10.0.0.1"
-[ip: [first: '10', second: '0', third: '0', fourth: '1']]
+[ip: [first: [49, "0"], second: ["0"], third: ["0"], fourth: ["1"]]]
 ```
 
 ```elixir

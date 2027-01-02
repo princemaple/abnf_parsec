@@ -447,8 +447,8 @@ defmodule AbnfParsec.Analyzer do
   end
 
   defp check_literal_shadowing(earlier, later, rules_by_norm) do
-    with {:ok, a_lit} <- terminal_literal(earlier, rules_by_norm, MapSet.new()),
-         {:ok, b_lit} <- leading_literal(later, rules_by_norm, MapSet.new()),
+    with {:ok, a_lit} <- literal(earlier, :terminal, rules_by_norm),
+         {:ok, b_lit} <- literal(later, :leading, rules_by_norm),
          true <- literal_shadows?(a_lit, b_lit) do
       {:shadowed, describe_node(earlier), describe_node(later)}
     else
@@ -466,10 +466,10 @@ defmodule AbnfParsec.Analyzer do
     end
   end
 
-  # Extracts a literal {str, case_insensitive?} if `node` can finish immediately
-  # after matching that literal (either a standalone literal or followed only by
-  # nullable elements like `[opt]` or `*elem`).
-  defp terminal_literal(node, rules_by_norm, visited) do
+  # Extracts the literal {str, case_insensitive?} that `node` begins with. With `:terminal`,
+  # only if `node` can finish immediately after matching it (either a standalone literal or
+  # followed only by nullable elements like `[opt]` or `*elem`).
+  defp literal(node, kind, rules_by_norm, visited \\ MapSet.new()) do
     case node do
       str when is_binary(str) ->
         {:ok, {str, true}}
@@ -488,54 +488,15 @@ defmodule AbnfParsec.Analyzer do
         {:ok, {str, false}}
 
       {:concatenation, [first | rest]} ->
-        if Enum.all?(rest, &nullable?/1) do
-          terminal_literal(first, rules_by_norm, visited)
+        if kind == :leading or Enum.all?(rest, &nullable?/1) do
+          literal(first, kind, rules_by_norm, visited)
         else
           :error
         end
-
-      {:rulename, name} ->
-        norm = Generator.normalize_rulename(name)
-
-        if MapSet.member?(visited, norm) do
-          :error
-        else
-          case Map.fetch(rules_by_norm, norm) do
-            {:ok, body} -> terminal_literal(body, rules_by_norm, MapSet.put(visited, norm))
-            :error -> :error
-          end
-        end
-
-      _ ->
-        :error
-    end
-  end
-
-  # Extracts the leading literal {str, case_insensitive?} that `node` must begin with.
-  defp leading_literal(node, rules_by_norm, visited) do
-    case node do
-      str when is_binary(str) ->
-        {:ok, {str, true}}
-
-      {:case_insensitive, str} when is_binary(str) ->
-        {:ok, {str, true}}
-
-      {:case_sensitive, str} when is_binary(str) ->
-        {:ok, {str, false}}
-
-      {:num_literal, [{:base, base}, num]} ->
-        {:ok, {<<Generator.base_num(num, base)::utf8>>, false}}
-
-      {:num_sequence, [{:base, base} | nums]} ->
-        str = nums |> Enum.map(&Generator.base_num(&1, base)) |> to_string()
-        {:ok, {str, false}}
-
-      {:concatenation, [first | _rest]} ->
-        leading_literal(first, rules_by_norm, visited)
 
       {:repetition, [{:repeat, repeat}, elem]} ->
-        if repeat_min(repeat) >= 1 do
-          leading_literal(elem, rules_by_norm, visited)
+        if kind == :leading and repeat_min(repeat) >= 1 do
+          literal(elem, kind, rules_by_norm, visited)
         else
           :error
         end
@@ -543,13 +504,11 @@ defmodule AbnfParsec.Analyzer do
       {:rulename, name} ->
         norm = Generator.normalize_rulename(name)
 
-        if MapSet.member?(visited, norm) do
-          :error
+        with false <- MapSet.member?(visited, norm),
+             {:ok, body} <- Map.fetch(rules_by_norm, norm) do
+          literal(body, kind, rules_by_norm, MapSet.put(visited, norm))
         else
-          case Map.fetch(rules_by_norm, norm) do
-            {:ok, body} -> leading_literal(body, rules_by_norm, MapSet.put(visited, norm))
-            :error -> :error
-          end
+          _ -> :error
         end
 
       _ ->

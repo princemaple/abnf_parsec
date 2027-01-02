@@ -81,9 +81,11 @@ defmodule AbnfParsec do
       ]
   """
 
-  @type rulename :: :binary
+  @type rulename :: binary()
   @type rulenames :: [rulename()]
-  @type transformation :: {:replace | :reduce | :map, mfa :: {module, atom, [term]}}
+  @type callback :: {module(), atom(), [term()]} | {atom(), [term()]}
+  @type transformation ::
+          {:map | :reduce | :pre_traverse | :post_traverse, callback()} | {:replace, term()}
   @type transformations :: %{optional(rulename) => transformation | [transformation]}
 
   @doc """

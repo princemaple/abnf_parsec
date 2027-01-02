@@ -580,19 +580,9 @@ defmodule AbnfParsec.Generator do
       end
     else
       chars =
-        Enum.zip(String.to_charlist(lower), String.to_charlist(upper))
-        |> Enum.map(fn
-          {c, c} when c <= 127 ->
-            quote(do: ascii_char([unquote(c)]))
-
-          {l, u} when l <= 127 and u <= 127 ->
-            quote(do: ascii_char([unquote(l), unquote(u)]))
-
-          {c, c} ->
-            quote(do: utf8_char([unquote(c)]))
-
-          {l, u} ->
-            quote(do: utf8_char([unquote(l), unquote(u)]))
+        Enum.zip_with(String.to_charlist(lower), String.to_charlist(upper), fn
+          c, c -> quote(do: ascii_char([unquote(c)]))
+          l, u -> quote(do: ascii_char([unquote(l), unquote(u)]))
         end)
 
       piped = Enum.reduce(chars, fn b, a -> pipe(a, b) end)
