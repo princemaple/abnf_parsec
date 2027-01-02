@@ -136,7 +136,9 @@ defmodule AbnfParsec do
       |> Enum.into(%{})
       |> Map.update(:transform, %{}, &elem(Code.eval_quoted(&1), 0))
 
-    rulelist = abnf |> Parser.parse!() |> Generator.merge_incremental_rules()
+    parsed = Parser.parse!(abnf)
+    rulelist = Generator.merge_incremental_rules(parsed)
+    opts = Generator.resolve_option_names(opts, parsed, rulelist)
     Analyzer.analyze(rulelist, opts, __CALLER__)
     code = Generator.generate(rulelist, opts)
     Generator.record_functions(code, __CALLER__.module)

@@ -51,6 +51,41 @@ defmodule AbnfParsec.IncrementalAlternativesTest do
     assert {:ok, [name: ["a", "_", "B"]], "", _, _, _} = ExtendedCore.name("a_B")
   end
 
+  defmodule TaggedExtension do
+    use AbnfParsec,
+      abnf: """
+      hex = HEXDIG
+      DIGIT =/ custom / %x2B
+      custom = "_"
+      """
+  end
+
+  test "extends core rules with tagged rules" do
+    assert {:ok, ["1"], "", _, _, _} = TaggedExtension.digit("1")
+    assert {:ok, ["+"], "", _, _, _} = TaggedExtension.digit("+")
+    assert {:ok, [custom: ["_"]], "", _, _, _} = TaggedExtension.digit("_")
+    assert {:ok, [hex: [custom: ["_"]]], "", _, _, _} = TaggedExtension.hex("_")
+    assert {:ok, [hex: ["a"]], "", _, _, _} = TaggedExtension.hex("a")
+  end
+
+  defmodule ExtensionSpelling do
+    use AbnfParsec,
+      abnf: """
+      a = ALPHA DIGIT Sep "b"
+      alpha =/ "_"
+      digit =/ "#"
+      Sep = ","
+      sep =/ ";"
+      """,
+      ignore: ["alpha", "sep"],
+      transform: %{"digit" => {:replace, :digit}}
+  end
+
+  test "options accept the spelling used in the extension" do
+    assert {:ok, [a: [:digit, "b"]], "", _, _, _} = ExtensionSpelling.a("_#;b")
+    assert {:ok, [a: [:digit, "b"]], "", _, _, _} = ExtensionSpelling.a("x1,b")
+  end
+
   test "raises when there is no earlier rule to extend" do
     for abnf <- [~s|a =/ "x"|, ~s|a =/ "x"\na = "y"|] do
       assert_raise ArgumentError, ~r/cannot extend rule "a"/, fn ->
